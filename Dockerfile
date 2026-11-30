@@ -8,7 +8,7 @@ RUN --mount=type=secret,id=build_ca,required=false \
     if [ -s /run/secrets/build_ca ]; then export SSL_CERT_FILE=/run/secrets/build_ca; fi; \
     uv sync --locked --no-dev --no-cache && useradd --uid 1000 --no-create-home workspace \
     && mkdir /app/data && chown workspace:workspace /app/data
-COPY app ./app
+COPY --chown=workspace:workspace app ./app
 USER workspace
 EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s CMD ["/opt/venv/bin/python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:3000/healthz', timeout=2).close()"]
