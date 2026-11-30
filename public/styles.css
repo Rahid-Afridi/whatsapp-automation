@@ -48,6 +48,7 @@ svg { display: block; flex-shrink: 0; }
 .crumb, .scope { display: flex; align-items: center; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
 .crumb span, .crumb a { color: var(--muted); }
 .crumb a { text-decoration: none; }
+.scope .chip { flex-shrink: 0; white-space: nowrap; }
 .scope select { min-width: 135px; max-width: 280px; }
 .mobile-toggle { display: none !important; }
 main:not(.login) { max-width: 1500px; margin: 0 auto; padding: 34px 32px 50px; }
