@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="heading"><div><h1>Job details</h1><p>{{ job.id }}</p></div>
+<div class="actions"><a class="btn" href="/jobs/{{ job.id }}">Refresh</a><a class="btn" href="/accounts/{{ account }}/jobs">Back to jobs</a></div></div>
+<section class="card"><header class="card-head"><h2>Action record</h2><span class="chip">{{ statuses.get(job.status, job.status|replace('_',' ')|capitalize) }}</span></header>
+<div class="record">
+{% if opened and demo %}<p class="notice">The simulator opened this handoff locally. No WhatsApp link was opened.</p>{% endif %}
+<dl>
+  {% if job.action %}<div><dt>Target</dt><dd>{{ job.action.target or job.action.phone }}</dd></div>
+  {% if job.action.phone %}<div><dt>Phone</dt><dd>+{{ job.action.phone }}</dd></div>{% endif %}{% endif %}
+  <div><dt>Requested by</dt><dd>{{ job.actor }}</dd></div><div><dt>Reviewed by</dt><dd>{{ job.reviewer or '—' }}</dd></div>
+  <div><dt>Scheduled</dt><dd>{{ job.due|timestamp }}</dd></div><div><dt>Expires</dt><dd>{{ job.expires|timestamp }}</dd></div>
+  {% if job.timezone %}<div><dt>Schedule time zone</dt><dd>{{ job.timezone }}</dd></div>{% endif %}
+  {% if job.outcome %}<div><dt>Latest update</dt><dd>{{ job.outcome }}</dd></div>{% endif %}
+</dl>
+{% if job.legacy %}<p class="notice">This action is archived from the previous Business API release.</p>{% endif %}
+{% if job.action and job.action.guidance %}<p class="notice">{{ job.action.guidance }}</p>{% endif %}
+{% if job.action and (job.action.text or job.action.preview) %}<div class="preview"><h3>Action content</h3><p>{{ job.action.text or job.action.preview }}</p></div>{% endif %}
+{% if can_review %}<form class="actions" method="post" action="/jobs/{{ job.id }}/review">
+  <button class="btn primary" name="decision" value="approve">Approve</button><button class="btn" name="decision" value="revise">Request revision</button>
+  <button class="btn" name="decision" value="reject">Reject</button>
+</form>{% endif %}
+{% if ready %}
+<form class="form-grid" method="post" action="/jobs/{{ job.id }}/open" target="_blank" rel="noopener">
+  {% if not demo and job.action.operation == 'personal_message' %}
+  <label class="checkbox"><input type="checkbox" name="prefill" value="true"> Include the reviewed draft in the WhatsApp link</label>
+  <p class="muted">Prefilling shares the text in the link with WhatsApp. Leave this unchecked to open only the chat.</p>{% endif %}
+  <button class="btn primary" type="submit">{{ 'Open simulator handoff' if demo else 'Open in WhatsApp' }}</button>
+</form>
+<form class="form-grid" method="post" action="/jobs/{{ job.id }}/complete">
+  <label>What did you complete in WhatsApp?<textarea name="evidence" required maxlength="500"></textarea></label>
+  <button class="btn" type="submit">Record completion</button>
+</form>{% endif %}
+{% if can_handle and job.status in ('queued','awaiting_approval','manual_ready') %}
+<form method="post" action="/jobs/{{ job.id }}/cancel"><button class="btn" type="submit">Cancel job</button></form>{% endif %}
+</div></section>
+{% endblock %}

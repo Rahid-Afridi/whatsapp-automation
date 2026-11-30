@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="heading"><div><h1>{{ ops[operation].label }}</h1><p>{{ ops[operation].guidance }}</p></div><a class="btn" href="/?account={{ account }}">Change action</a></div>
+<section class="card"><header class="card-head"><h2>Draft and schedule</h2></header>
+<form class="form-grid padded" method="post" action="/accounts/{{ account }}/jobs">
+  {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+  <input type="hidden" name="operation" value="{{ operation }}"><input type="hidden" name="key" value="{{ key }}">
+  <label>Target name or description<input name="target" required maxlength="160" value="{{ target }}"></label>
+  {% if ops[operation].direct_chat %}
+  <label>International phone number<input name="phone" inputmode="numeric" maxlength="15" pattern="[1-9][0-9]{6,14}" value="{{ phone }}" {% if ops[operation].requires_consent %}required{% endif %}></label>
+  {% endif %}
+  <label>{{ 'Message draft' if operation == 'personal_message' else 'Instructions' }}<textarea name="text" required maxlength="4096">{{ text|default('') }}</textarea></label>
+  <div class="field-row">
+    <label>Scheduled time (optional)<input type="datetime-local" name="due" value="{{ due|default('') }}"></label>
+    <label>IANA time zone<input name="timezone" required maxlength="100" value="{{ timezone|default('UTC') }}" placeholder="Asia/Karachi"></label>
+  </div>
+  <p class="muted">A separate reviewer must approve this action before you can open it.</p>
+  <button class="btn primary" type="submit">Submit for review</button>
+</form></section>
+{% endblock %}

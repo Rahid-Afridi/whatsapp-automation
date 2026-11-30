@@ -1,7 +1,8 @@
 .git
 .env
 .env.*
-data
-node_modules
+data/
+.venv/
+**/__pycache__/
+.pytest_cache/
 *.sqlite*
-coverage

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4f7f6">
+  <title>{% block title %}WhatsApp Personal Workspace{% endblock %}</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+{% if user %}
+<div class="layout">
+  <aside class="sidebar">
+    <a class="brand" href="/{% if account %}?account={{ account }}{% endif %}"><span aria-hidden="true">W</span><div><b>WhatsApp Workspace</b><small>Personal accounts</small></div></a>
+    <nav aria-label="Workspace navigation">
+      <div class="nav-section">
+        <a href="/{% if account %}?account={{ account }}{% endif %}">Overview</a>
+        {% if account %}
+          <a href="/accounts/{{ account }}/jobs">Jobs &amp; schedules</a>
+          {% if access.write %}<a href="/accounts/{{ account }}/contacts">Contacts</a><a href="/accounts/{{ account }}/activity">Activity log</a>{% endif %}
+          {% if access.review %}<a href="/accounts/{{ account }}/jobs?review=true">Approvals</a>{% endif %}
+        {% endif %}
+        {% if access.admin %}<a href="/accounts">Accounts &amp; settings</a>{% endif %}
+        {% if access.audit %}<a href="/audit">Audit log</a>{% endif %}
+      </div>
+    </nav>
+    <div class="profile"><span class="avatar">{{ user.id[:2]|upper }}</span><div><b>{{ user.id }}</b><small>{{ user.role|capitalize }}</small></div>
+      <form method="post" action="/logout"><button class="btn" type="submit">Sign out</button></form>
+    </div>
+  </aside>
+  <div class="workspace">
+    <header class="topbar">
+      <div class="crumb"><b>{{ user.workspace|capitalize }} workspace</b>
+        {% if demo %}<span class="chip">Simulator</span>{% endif %}
+        {% if settings.stopped %}<span class="chip warn">Dispatch paused</span>{% endif %}
+      </div>
+      {% if accounts %}<form method="get" action="/" class="scope"><label for="scope">Account</label>
+        <select id="scope" name="account">{% for row in accounts %}<option value="{{ row.id }}"{% if row.id == account %} selected{% endif %}>{{ row.name }}</option>{% endfor %}</select>
+        <button class="btn" type="submit">Switch</button>
+      </form>{% endif %}
+    </header>
+    <main id="content">{% block body %}{% endblock %}</main>
+  </div>
+</div>
+{% else %}
+<main id="content" class="login">{% block signed_out %}{% endblock %}</main>
+{% endif %}
+</body>
+</html>

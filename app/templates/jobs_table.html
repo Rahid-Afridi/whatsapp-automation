@@ -1,0 +1,13 @@
+{% macro jobs_table(jobs, statuses) %}
+{% if jobs %}
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Action</th><th scope="col">Status</th><th scope="col">Scheduled</th><th scope="col">Details</th></tr></thead>
+<tbody>{% for job in jobs %}<tr>
+  <td data-label="Action"><strong>{{ job.action.target if job.action else job.id[:8] }}</strong></td>
+  <td data-label="Status"><span class="chip">{{ statuses.get(job.status, job.status|replace('_',' ')|capitalize) }}</span></td>
+  <td data-label="Scheduled">{{ job.due|timestamp }}</td>
+  <td data-label="Details"><a class="btn" href="/jobs/{{ job.id }}">View job</a></td>
+</tr>{% endfor %}</tbody>
+</table></div>
+{% else %}<div class="empty"><strong>No jobs to display</strong><p>Draft or review actions from the workspace.</p></div>{% endif %}
+{% endmacro %}

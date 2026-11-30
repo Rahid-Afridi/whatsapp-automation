@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% from "jobs_table.html" import jobs_table %}
+{% block body %}
+<div class="heading"><div><h1>{{ 'Approvals' if review else 'Jobs & schedules' }}</h1>
+<p>{{ 'Review the exact action and scheduled time.' if review else 'Track reviewed actions and operator evidence.' }}</p></div>
+{% if access.write and current_account.mode != 'meta' and not settings.stopped and not current_account.paused %}<a class="btn primary" href="/accounts/{{ account }}/drafts/new">Draft a message</a>{% endif %}</div>
+<section class="card">{{ jobs_table(jobs, statuses) }}
+<div class="pager">{% if offset %}<a class="btn" href="?offset={{ [0, offset-50]|max }}{{ '&review=true' if review else '' }}">Previous</a>{% endif %}
+{% if jobs|length == 50 %}<a class="btn" href="?offset={{ offset+50 }}{{ '&review=true' if review else '' }}">Next</a>{% endif %}</div></section>
+{% endblock %}

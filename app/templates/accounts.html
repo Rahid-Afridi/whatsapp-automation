@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="heading"><div><h1>Accounts &amp; settings</h1><p>Configure personal accounts, retention and workspace access.</p></div></div>
+<section class="card"><header class="card-head"><h2>Workspace accounts</h2></header>
+<div class="record">
+{% for row in accounts %}<div class="actions">
+  <a href="/?account={{ row.id }}">{{ row.name }}</a><span class="chip">{{ 'Archived' if row.mode == 'meta' else ('Paused' if row.paused else 'Active') }}</span>
+  {% if row.mode != 'meta' %}<form method="post" action="/accounts/{{ row.id }}/pause"><button class="btn" name="paused" value="{{ 'false' if row.paused else 'true' }}">{{ 'Resume' if row.paused else 'Pause' }}</button></form>{% endif %}
+</div>{% else %}<p>No accounts have been added.</p>{% endfor %}
+{% if user.accounts is none %}
+<form class="form-grid" method="post" action="/accounts"><label>Personal account name<input name="name" required maxlength="100"></label>
+<button class="btn primary" type="submit">Add personal account</button></form>{% endif %}
+</div></section>
+{% if user.accounts is none %}
+<section class="card"><header class="card-head"><h2>Dispatch and retention</h2></header>
+<form class="form-grid padded" method="post" action="/settings">
+  <label>Workspace dispatch<select name="stopped"><option value="false"{% if not settings.stopped %} selected{% endif %}>Active</option>
+  <option value="true"{% if settings.stopped %} selected{% endif %}>Emergency stop</option></select></label>
+  <label>Retention in days<input type="number" name="retention_days" min="30" max="365" value="{{ settings.retention_days }}" required></label>
+  <button class="btn primary" type="submit">Save settings</button>
+</form></section>
+<section class="card"><header class="card-head"><h2>Sessions</h2></header>
+<div class="record">{% for person in people %}<form class="actions" method="post" action="/sessions/{{ person }}/revoke"><span>{{ person }}</span>
+<button class="btn" type="submit">Revoke sessions</button></form>{% endfor %}</div></section>
+{% endif %}
+{% endblock %}

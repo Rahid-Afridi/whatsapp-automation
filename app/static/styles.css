@@ -202,3 +202,17 @@ textarea { min-height: 89px; resize: vertical; }
   .metric { padding: 12px; }
   .field-row { grid-template-columns: 1fr; }
 }
+
+.brand { text-decoration: none; }
+.operation-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 10px; padding: 16px; }
+.operation-grid .btn { justify-content: start; text-align: left; }
+.profile .btn { min-height: 38px; white-space: nowrap; font-size: 11px; }
+@media (max-width: 767px) {
+  .sidebar { display: flex; position: relative; top: auto; height: auto; width: 100%; border-right: 0; border-bottom: 1px solid var(--border); }
+  .sidebar nav { overflow: visible; padding: 0 10px; }
+  .sidebar .brand { padding-block: 9px; }
+  .nav-section { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; }
+  .nav-section a { min-height: 40px; padding: 5px 8px; }
+  .profile { padding: 6px 12px; }
+  .topbar { position: relative; flex-wrap: wrap; padding-block: 7px; }
+}

@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="heading"><div><h1>Activity log</h1><p>{{ 'Saved messages from the previous release.' if current_account.mode == 'meta' else 'Review the conversation notes and completed actions recorded in this workspace.' }}</p></div></div>
+<section class="card"><header class="card-head"><h2>Recent activity</h2></header>
+<div class="record">{% for row in activity %}<div class="preview"><h3>+{{ row.phone }} · {{ row.direction|capitalize }} · {{ row.created|timestamp }}</h3>
+<p>{{ row.summary }}</p></div>{% else %}<p>No activity recorded.</p>{% endfor %}</div></section>
+{% if current_account.mode != 'meta' %}<section class="card"><header class="card-head"><h2>Record a conversation note</h2></header>
+<form class="form-grid padded" method="post">
+<label>International phone number<input name="phone" inputmode="numeric" required pattern="[1-9][0-9]{6,14}" maxlength="15"></label>
+<label>Direction<select name="direction"><option value="received">Received</option><option value="sent">Sent</option></select></label>
+<label>Summary<textarea name="summary" maxlength="1024" required></textarea></label>
+<button class="btn primary">Save note</button>
+</form></section>{% endif %}
+{% endblock %}

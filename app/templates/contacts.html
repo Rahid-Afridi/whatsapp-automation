@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="heading"><div><h1>Contacts</h1><p>Maintain your local address list and record recipient consent.</p></div></div>
+<section class="card"><header class="card-head"><h2>Account contacts</h2></header>
+<form class="filters" method="get"><label>Search contacts<input name="q" type="search" maxlength="100" value="{{ q }}"></label><button class="btn">Search</button></form>
+{% if contacts %}<div class="table-wrap"><table><thead><tr><th>Name</th><th>Phone</th><th>Consent</th><th>Label</th><th>Details</th></tr></thead>
+<tbody>{% for person in contacts %}<tr><td data-label="Name">{{ person.name or 'Unnamed' }}</td><td data-label="Phone">+{{ person.phone }}</td>
+<td data-label="Consent"><span class="chip">{{ person.consent|replace('_',' ')|capitalize }}</span></td><td data-label="Label">{{ person.label or '—' }}</td>
+<td data-label="Details"><a class="btn" href="?phone={{ person.phone }}">View contact</a></td></tr>{% endfor %}</tbody></table></div>
+{% else %}<p class="record">No matching contacts.</p>{% endif %}</section>
+{% if current_account.mode != 'meta' %}
+<section class="card"><header class="card-head"><h2>{{ 'Edit contact' if chosen else 'Add contact' }}</h2>
+{% if chosen %}<a href="?" class="btn">New contact</a>{% endif %}</header>
+<form class="form-grid padded" method="post">
+  <label>International phone number<input name="phone" inputmode="numeric" required pattern="[1-9][0-9]{6,14}" maxlength="15" value="{{ chosen.phone if chosen else '' }}"{% if chosen %} readonly{% endif %}></label>
+  <label>Name<input name="name" maxlength="100" value="{{ chosen.name if chosen else '' }}"></label>
+  <label>Label<input name="label" maxlength="50" value="{{ chosen.label if chosen else '' }}"></label>
+  <label>Consent<select name="consent"><option value="">Keep current</option><option value="opted_in">Opted in</option>
+  <option value="opted_out">Opted out</option><option value="unknown">Unknown</option></select></label>
+  <label>Evidence for a consent change<input name="source" maxlength="180"></label>
+  <button class="btn primary" type="submit">Save contact</button>
+</form></section>{% endif %}
+{% if chosen %}<section class="card"><header class="card-head"><h2>Consent history</h2></header>
+<div class="record">{% for row in history %}<p>{{ row.recorded|timestamp }} · {{ row.consent|replace('_',' ') }} · {{ row.source }} · {{ row.actor }}</p>
+{% else %}<p>No recorded changes in this history.</p>{% endfor %}</div>
+</section>{% endif %}
+{% endblock %}

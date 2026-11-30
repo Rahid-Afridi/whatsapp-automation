@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% from "jobs_table.html" import jobs_table %}
+{% block body %}
+<div class="heading"><div><h1>Overview</h1><p>Prepare and review actions for your personal WhatsApp account.</p></div>
+{% if access.write and current_account and current_account.mode != 'meta' and not current_account.paused and not settings.stopped %}
+<a class="btn primary" href="/accounts/{{ account }}/drafts/new">Draft a message</a>{% endif %}</div>
+{% if current_account %}
+<div class="account-banner"><div class="banner-copy"><strong>{{ current_account.name }}</strong>
+<span>{% if current_account.mode == 'meta' %}Archived Business API records{% elif demo %}Synthetic data and local handoff simulation{% else %}Personal WhatsApp handoffs{% endif %}</span></div>
+<span class="chip {{ 'warn' if current_account.paused or settings.stopped else 'good' }}">{{ 'Paused' if current_account.paused or settings.stopped else ('Archived' if current_account.mode == 'meta' else 'Active') }}</span>
+</div>
+<section class="metrics" aria-label="Job totals">
+{% for state in ('awaiting_approval', 'queued', 'manual_ready', 'succeeded') %}
+<a class="metric" href="/accounts/{{ account }}/jobs"><strong>{{ counts.get(state, 0) }}</strong><span>{{ statuses[state] }}</span></a>
+{% endfor %}
+</section>
+<section class="card"><header class="card-head"><h2>Recent jobs</h2><a class="btn" href="/accounts/{{ account }}/jobs">View jobs</a></header>
+{{ jobs_table(jobs, statuses) }}</section>
+{% if current_account.mode != 'meta' and access.write %}
+<section class="card"><header class="card-head"><h2>WhatsApp actions</h2></header>
+{% if not current_account.paused and not settings.stopped %}<div class="operation-grid">
+{% for id, operation in ops.items() %}<a class="btn" href="/accounts/{{ account }}/drafts/new?operation={{ id }}">{{ operation.label }}</a>{% endfor %}</div>
+{% else %}<p class="record">Resume dispatch to prepare a new action.</p>{% endif %}
+</section>{% endif %}
+{% else %}
+<section class="card empty"><strong>No personal accounts yet</strong><p>Ask a workspace administrator to add or assign an account.</p>
+{% if access.admin %}<a class="btn primary" href="/accounts">Manage accounts</a>{% endif %}</section>
+{% endif %}
+{% endblock %}
