@@ -1,19 +1,61 @@
 import { DatabaseSync } from 'node:sqlite'
-import { mkdirSync } from 'node:fs'
+import { closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { createHash } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 
 export const digest = value => createHash('sha256').update(value).digest('hex')
 export const json = JSON.stringify
 export const now = () => Date.now()
 
-export function openStore(path) {
-  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+function sealValue(integrityKey, purpose, value) {
+  return integrityKey
+    ? 'h1:' + createHmac('sha256', integrityKey).update(purpose + '\0').update(value).digest('hex')
+    : digest(value)
+}
+
+export function verifyAudit(db, integrityKey, checkpoint = {}) {
+  const previousByWorkspace = new Map()
+  const anchored = new Set()
+  for (const row of db.prepare('SELECT * FROM audit ORDER BY seq').iterate()) {
+    const previous = previousByWorkspace.get(row.workspace) ?? ''
+    const value = json([row.workspace, row.actor, row.account, row.event, row.target, row.trace, row.created, previous])
+    const expected = row.hash.startsWith('h1:') ? sealValue(integrityKey, 'audit', value) : digest(value)
+    if (row.previous !== previous || row.hash !== expected || (previous.startsWith('h1:') && !row.hash.startsWith('h1:'))) {
+      throw new Error('Audit integrity verification failed.')
+    }
+    if (Object.hasOwn(checkpoint, row.workspace) && checkpoint[row.workspace] === row.hash) anchored.add(row.workspace)
+    previousByWorkspace.set(row.workspace, row.hash)
+  }
+  if (Object.keys(checkpoint).some(workspace => !anchored.has(workspace))) {
+    throw new Error('Audit history does not contain the saved checkpoint.')
+  }
+  return Object.fromEntries(previousByWorkspace)
+}
+
+export function openStore(path, integrityKey) {
+  if (path !== ':memory:') {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    const fileFlags = constants.O_RDWR | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+    for (const suffix of ['', '-wal', '-shm']) {
+      let fd
+      try {
+        fd = openSync(path + suffix, fileFlags | (suffix ? 0 : constants.O_CREAT), 0o600)
+        if (!fstatSync(fd).isFile()) throw new Error('The database must use regular files.')
+        fchmodSync(fd, 0o600)
+      } catch (error) {
+        if (!suffix || error.code !== 'ENOENT') throw error
+      } finally {
+        if (fd !== undefined) closeSync(fd)
+      }
+    }
+  }
   const db = new DatabaseSync(path)
   db.exec(`
     PRAGMA journal_mode=WAL;
     PRAGMA busy_timeout=5000;
     PRAGMA foreign_keys=ON;
+    PRAGMA trusted_schema=OFF;
+    PRAGMA secure_delete=ON;
     CREATE TABLE IF NOT EXISTS installation (
       id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL
     );
@@ -31,6 +73,17 @@ export function openStore(path) {
       state TEXT NOT NULL DEFAULT 'open', label TEXT NOT NULL DEFAULT '',
       PRIMARY KEY(account, phone), FOREIGN KEY(workspace, account) REFERENCES accounts(workspace, id)
     );
+    CREATE TABLE IF NOT EXISTS consent_events (
+      seq INTEGER PRIMARY KEY, account TEXT NOT NULL, phone TEXT NOT NULL,
+      actor TEXT NOT NULL, consent TEXT NOT NULL CHECK(consent IN ('opted_in','opted_out','unknown')),
+      source TEXT NOT NULL, effective_at INTEGER NOT NULL, recorded INTEGER NOT NULL,
+      FOREIGN KEY(account, phone) REFERENCES contacts(account, phone)
+    );
+    CREATE INDEX IF NOT EXISTS consent_contact ON consent_events(account, phone, seq);
+    CREATE TRIGGER IF NOT EXISTS consent_immutable_update BEFORE UPDATE ON consent_events
+      BEGIN SELECT RAISE(ABORT, 'Consent history is append only'); END;
+    CREATE TRIGGER IF NOT EXISTS consent_immutable_delete BEFORE DELETE ON consent_events
+      BEGIN SELECT RAISE(ABORT, 'Consent history is append only'); END;
     CREATE TABLE IF NOT EXISTS templates (
       account TEXT NOT NULL REFERENCES accounts(id), name TEXT NOT NULL, locale TEXT NOT NULL,
       preview TEXT NOT NULL, variables INTEGER NOT NULL, PRIMARY KEY(account, name, locale)
@@ -77,6 +130,10 @@ export function openStore(path) {
     CREATE TABLE IF NOT EXISTS sessions (
       token TEXT PRIMARY KEY, actor TEXT NOT NULL, workspace TEXT NOT NULL, expires INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS session_authorizations (
+      token TEXT PRIMARY KEY REFERENCES sessions(token) ON DELETE CASCADE,
+      fingerprint TEXT NOT NULL, last_seen INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS used_totp (
       actor TEXT NOT NULL, step INTEGER NOT NULL, PRIMARY KEY(actor, step)
     );
@@ -109,12 +166,16 @@ export function openStore(path) {
     }
   }
 
+  const seal = (purpose, value) => sealValue(integrityKey, purpose, value)
+  const verify = checkpoint => verifyAudit(db, integrityKey, checkpoint)
+
   function audit(workspace, actor, event, { account = null, target = null, trace = null } = {}) {
     const previous = get('SELECT hash FROM audit WHERE workspace=? ORDER BY seq DESC LIMIT 1', workspace)?.hash ?? ''
     const values = [workspace, actor, account, event, target, trace, now(), previous]
     run('INSERT INTO audit(workspace,actor,account,event,target,trace,created,previous,hash) VALUES (?,?,?,?,?,?,?,?,?)',
-      ...values, digest(json(values)))
+      ...values, seal('audit', json(values)))
   }
 
-  return { db, get, all, run, transaction, audit }
+  try { verify() } catch (error) { db.close(); throw error }
+  return { db, get, all, run, transaction, audit, seal, verifyAudit: verify }
 }

@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
-import { readFileSync, chmodSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { scrypt } from 'node:crypto'
@@ -10,6 +10,8 @@ import { fixedCompare, hashPassword, roles, totpStep } from './auth.js'
 import { createEngine, day, err, idOk, localeOk, phoneOk, stringOk, templateNameOk, uuidOk } from './engine.js'
 import { createProvider } from './provider.js'
 import { createPlanner } from './planner.js'
+import { directChatHandoffs, handoffs, messagingCapabilities } from './capabilities.js'
+import { identityFingerprint, liveSecurity, privateJson, providerIdOk } from './security.js'
 
 const derive = promisify(scrypt)
 const readers = roles
@@ -30,7 +32,7 @@ const assets = new Map([
 ])
 const index = readFileSync(new URL('../public/index.html', import.meta.url))
 const pagePaths = new Set(['/', '/login', '/workspace', '/accounts', '/inbox', '/contacts', '/media', '/groups',
-  '/publishing', '/calls', '/business', '/assistant', '/workflows', '/jobs', '/approvals', '/engines', '/reports', '/audit', '/settings'])
+  '/publishing', '/calls', '/handoffs', '/business', '/assistant', '/workflows', '/jobs', '/approvals', '/engines', '/reports', '/audit', '/settings'])
 const mimeTypes = {
   'image/jpeg': { kind: 'image', size: 5, signature: 'ffd8ff' },
   'image/png': { kind: 'image', size: 5, signature: '89504e470d0a1a0a' },
@@ -38,12 +40,6 @@ const mimeTypes = {
   'video/mp4': { kind: 'video', size: 16, signature: '66747970', offset: 4 },
   'audio/mp4': { kind: 'audio', size: 16, signature: '66747970', offset: 4 }
 }
-const manualCapabilities = [
-  ['account_security', 'Account access'], ['chat_change', 'Native chat changes'], ['contact_block', 'Contact blocking'],
-  ['group_change', 'Groups and communities'], ['publish_status', 'Status and channels'], ['call', 'Calls and voice'],
-  ['privacy_setting', 'WhatsApp settings']
-]
-const safeId = value => /^\d{1,25}$/.test(value ?? '')
 const csv = value => '"' + String(value ?? '').replace(/"/g, '""') + '"'
 const likePattern = value => '%' + value.replace(/[!%_]/g, '!$&') + '%'
 
@@ -85,9 +81,9 @@ function scanFile(command, bytes) {
 
 function credentials(env, demo) {
   const users = demo ? mockActors.map(user => ({ ...user, hash: hashPassword('local-demo-password') })) :
-    JSON.parse(readFileSync(env.USERS_FILE ?? '', 'utf8'))
+    privateJson(env.USERS_FILE, 'USERS_FILE')
   if (!Array.isArray(users) || users.length === 0 || users.some(user =>
-    !idOk(user.id) || !idOk(user.workspace) || !roles.includes(user.role) ||
+    !idOk(user.id) || ['system','provider','worker'].includes(user.id) || !idOk(user.workspace) || !roles.includes(user.role) ||
     !/^[a-f0-9]{32}:[a-f0-9]{128}$/.test(user.hash ?? '') ||
     (!demo && !/^[A-Z2-7]{32,128}$/.test(user.totp ?? '')) ||
     (user.accounts && (!Array.isArray(user.accounts) || !user.accounts.every(uuidOk))))) {
@@ -107,21 +103,28 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
     throw new Error('Set WEBHOOK_VERIFY_TOKEN and META_APP_SECRET in live mode.')
   }
   const users = credentials(env, demo)
+  const security = demo ? null : liveSecurity(env, users)
+  const cookieName = demo ? 'workspace_session' : '__Host-workspace_session'
+  const sessionCookie = new RegExp('(?:^|;\\s*)' + cookieName + '=([\\w-]{43})(?:;|$)')
+  const identities = new Map([...users].map(([key, user]) => [key, identityFingerprint(user, demo)]))
   const path = database ?? env.DATABASE_PATH ?? (demo ? './data/demo.sqlite' : './data/live.sqlite')
-  const store = openStore(path)
-  if (path !== ':memory:') chmodSync(path, 0o600)
-  const provider = createProvider(env, fetcher)
+  const store = openStore(path, security?.integrityKey)
+  const provider = createProvider(env, fetcher, security?.allows)
   const planner = createPlanner(demo ? {} : env, modelFetcher)
   function canDispatch(job) {
     const authorized = (id, allowed) => {
       const member = users.get(`${job.workspace}:${id}`)
       return member && allowed.includes(member.role) && (!member.accounts || member.accounts.includes(job.account))
     }
-    return (job.actor.startsWith('workflow:') || authorized(job.actor, writers)) && authorized(job.reviewer, reviewers)
+    const workflow = /^workflow:([a-f0-9-]{36})@(\d+)$/.exec(job.actor)
+    const requesterAllowed = workflow ? Boolean(get(
+      "SELECT id FROM workflows WHERE id=? AND version=? AND account=? AND status='published'",
+      workflow[1], Number(workflow[2]), job.account)) : authorized(job.actor, writers)
+    return requesterAllowed && authorized(job.reviewer, reviewers)
   }
 
   const engine = createEngine(store, provider, canDispatch)
-  const { get, all, run, transaction, audit } = store
+  const { get, all, run, transaction, audit, seal } = store
   transaction(() => {
     const mode = demo ? 'demo' : 'live'
     run('INSERT OR IGNORE INTO installation VALUES(1,?)', mode)
@@ -139,11 +142,26 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
     for (const [idx, [phone, name, text]] of samples.entries()) {
       engine.inbound(account, { id: `sample-${idx}`, from: phone, type: 'text',
         timestamp: Math.floor(now() / 1000) - (idx + 1) * 1800, text: { body: text } }, name)
-      run("UPDATE contacts SET consent='opted_in',source='Synthetic demo data' WHERE account=? AND phone=?", account.id, phone)
+      engine.recordConsent(account, phone, 'system', 'opted_in', 'Synthetic demo data', null)
     }
     run('INSERT OR IGNORE INTO templates VALUES(?,?,?,?,?)', account.id, 'appointment_reminder',
       'en_US', 'Hello {{1}}, this is a reminder about your appointment on {{2}}.', 2)
   })
+
+  function cookieToken(req) {
+    return sessionCookie.exec(req.headers.cookie ?? '')?.[1]
+  }
+
+  function activeSession(hash) {
+    const current = now()
+    const session = get(`SELECT sessions.*, fingerprint, last_seen FROM sessions
+      JOIN session_authorizations USING(token) WHERE token=? AND expires>? AND last_seen>?`,
+    hash, current, current - (demo ? 8 : 0.5) * 3600000)
+    const key = session && `${session.workspace}:${session.actor}`
+    if (!session || identities.get(key) !== session.fingerprint) throw err(401, 'Sign in to continue.')
+    if (session.last_seen + 60000 < current) run('UPDATE session_authorizations SET last_seen=? WHERE token=?', current, hash)
+    return users.get(key)
+  }
 
   function scopedAccounts(user) {
     return all('SELECT * FROM accounts WHERE workspace=? ORDER BY name,id', user.workspace)
@@ -187,6 +205,9 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Referrer-Policy', 'no-referrer')
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()')
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin')
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
     res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
     if (!demo) res.setHeader('Strict-Transport-Security', 'max-age=31536000')
   }
@@ -223,10 +244,14 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
         throw err(401, 'Use a fresh authenticator code.')
       }
       run('DELETE FROM login_limits WHERE bucket=?', digest(key))
-      run('INSERT INTO sessions VALUES(?,?,?,?)', digest(token), user.id, user.workspace, expires)
+      const previous = cookieToken(req)
+      if (previous) run('DELETE FROM sessions WHERE token=?', digest(previous))
+      const hashedToken = digest(token)
+      run('INSERT INTO sessions VALUES(?,?,?,?)', hashedToken, user.id, user.workspace, expires)
+      run('INSERT INTO session_authorizations VALUES(?,?,?)', hashedToken, identities.get(key), current)
       writeAudit(user, 'session.signed_in', null, null, trace)
     })
-    res.setHeader('Set-Cookie', `workspace_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${demo ? '' : '; Secure'}`)
+    res.setHeader('Set-Cookie', `${cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${demo ? '' : '; Secure'}`)
     respond(res, 200, { user: { id: user.id, role: user.role, workspace: user.workspace } })
   }
 
@@ -252,9 +277,9 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
         for (const change of entry.changes) {
           const value = change?.value
           const phoneId = value?.metadata?.phone_number_id
-          if (change?.field !== 'messages' || !safeId(phoneId)) continue
+          if (change?.field !== 'messages' || !providerIdOk(phoneId)) continue
           const account = get('SELECT * FROM accounts WHERE phone_id=? AND mode=?', phoneId, demo ? 'simulator' : 'meta')
-          if (!account || (account.mode === 'meta' && entry.id !== account.business_id)) continue
+          if (!account || (account.mode === 'meta' && (entry.id !== account.business_id || !security.allows(account)))) continue
           for (const message of Array.isArray(value.messages) ? value.messages : []) {
             if (!message || typeof message !== 'object') continue
             const contact = Array.isArray(value.contacts) ? value.contacts.find(item => item?.wa_id === message.from) : null
@@ -268,6 +293,8 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
     })
     respond(res, 200, { received: true })
   }
+
+  let activeUploads = 0
 
   async function handle(req, res) {
     const trace = randomUUID()
@@ -287,17 +314,23 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
       }
       if (method === 'GET' && pagePaths.has(url.pathname)) return respond(res, 200, index, 'text/html; charset=utf-8')
       if (parts.shift() !== 'v1') throw err(404, 'Page not found.')
-      if (req.headers['sec-fetch-site'] === 'cross-site' && method !== 'GET') throw err(403, 'Cross-site request denied.')
+      if (method !== 'GET' && (req.headers['sec-fetch-site'] === 'cross-site' ||
+          (security && req.headers.origin !== security.origin))) throw err(403, 'Cross-site request denied.')
       if (parts.length > 3) throw err(404, 'API route not found.')
       const [resource, rawId, action] = parts
       let id
       try { id = rawId === undefined ? undefined : decodeURIComponent(rawId) } catch { throw err(400, 'Invalid resource ID.') }
       if (resource === 'mode' && method === 'GET') return respond(res, 200, { demo })
       if (resource === 'login' && method === 'POST') return await login(req, res, trace)
-      const token = /(?:^|;\s*)workspace_session=([\w-]{43})(?:;|$)/.exec(req.headers.cookie ?? '')?.[1]
-      const session = token && get('SELECT * FROM sessions WHERE token=? AND expires>?', digest(token), now())
-      const user = session && users.get(`${session.workspace}:${session.actor}`)
-      if (!user) throw err(401, 'Sign in to continue.')
+      const token = cookieToken(req)
+      if (!token) throw err(401, 'Sign in to continue.')
+      const sessionHash = digest(token)
+      const user = activeSession(sessionHash)
+      const readAuthenticatedJson = async () => {
+        const body = await readJson(req)
+        activeSession(sessionHash)
+        return body
+      }
       const send = (data, status = 200) => respond(res, status, data)
       const settings = () => get('SELECT stopped,retention_days FROM settings WHERE workspace=?', user.workspace)
       if (resource === 'session' && method === 'GET') return send({
@@ -305,10 +338,10 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
       })
       if (resource === 'session' && method === 'DELETE') {
         transaction(() => {
-          run('DELETE FROM sessions WHERE token=?', digest(token))
+          run('DELETE FROM sessions WHERE token=?', sessionHash)
           writeAudit(user, 'session.signed_out', null, null, trace)
         })
-        res.setHeader('Set-Cookie', `workspace_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${demo ? '' : '; Secure'}`)
+        res.setHeader('Set-Cookie', `${cookieName}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${demo ? '' : '; Secure'}`)
         return send({ ok: true })
       }
       if (resource === 'sessions' && method === 'DELETE') {
@@ -321,13 +354,19 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
         })
         return send({ ok: true })
       }
-      if (resource === 'accounts' && method === 'GET' && !id) return send(scopedAccounts(user))
+      if (resource === 'accounts' && method === 'GET' && !id) {
+        const accounts = scopedAccounts(user)
+        return send(admins.includes(user.role) ? accounts : accounts.map(({ id, name, mode, paused }) => ({ id, name, mode, paused })))
+      }
       if (resource === 'accounts' && method === 'POST' && !id) {
         requireRole(user, admins)
         if (user.accounts) throw err(403, 'Account-scoped users cannot add accounts.')
-        const { name, mode, phoneId, businessId } = await readJson(req)
+        const { name, mode, phoneId, businessId } = await readAuthenticatedJson()
         if (!stringOk(name, 100) || ![demo ? 'simulator' : 'meta', 'manual'].includes(mode) ||
-            (mode === 'meta' && (!safeId(phoneId) || !safeId(businessId)))) throw err(400, 'Provide a name, valid provider and required Meta phone number and business account IDs.')
+            (mode === 'meta' && (!providerIdOk(phoneId) || !providerIdOk(businessId)))) throw err(400, 'Provide a name, valid provider and required Meta phone number and business account IDs.')
+        if (mode === 'meta' && !security.allows({ workspace: user.workspace, phone_id: phoneId, business_id: businessId })) {
+          throw err(403, 'This Meta account is not assigned to the workspace.')
+        }
         const account = transaction(() => {
           if (mode === 'meta' && get('SELECT id FROM accounts WHERE phone_id=?', phoneId)) throw err(409, 'This provider phone ID is already registered.')
           const key = randomUUID()
@@ -338,11 +377,14 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
         })
         return send(account, 201)
       }
-      if (resource === 'settings' && method === 'GET') return send(settings())
+      if (resource === 'settings' && method === 'GET') {
+        requireRole(user, admins)
+        return send(settings())
+      }
       if (resource === 'settings' && method === 'PATCH') {
         requireRole(user, admins)
         if (user.accounts) throw err(403, 'Workspace access is required.')
-        const { stopped, retention_days: retention } = await readJson(req)
+        const { stopped, retention_days: retention } = await readAuthenticatedJson()
         if (stopped !== undefined && typeof stopped !== 'boolean') throw err(400, 'Set stopped to true or false.')
         if (retention !== undefined && (!Number.isInteger(retention) || retention < 30 || retention > 365)) throw err(400, 'Retention must be 30 to 365 days.')
         transaction(() => {
@@ -378,6 +420,22 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
           const job = engine.jobFor(id)
           if (!job) throw err(404, 'Job not found.')
           getAccount(user, job.account)
+          if (resource === 'jobs' && method === 'GET' && action === 'open') {
+            requireRole(user, writers)
+            if (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin') throw err(403, 'Open the handoff from the workspace.')
+            if (!admins.includes(user.role) && job.actor !== user.id) throw err(403, 'Only the requester or an administrator can open this handoff.')
+            if (demo || job.status !== 'manual_ready' || settings().stopped) throw err(409, 'This handoff is not ready to open in WhatsApp.')
+            const handoff = JSON.parse(job.payload).action
+            if (handoff?.kind !== 'manual') throw err(409, 'The job is not a manual handoff.')
+            const location = transaction(() => {
+              engine.requireDispatch(job, getAccount(user, job.account), handoff)
+              writeAudit(user, 'job.handoff_opened', job.account, job.id, trace)
+              return handoff.phone && directChatHandoffs.has(handoff.operation) && phoneOk(handoff.phone)
+                ? 'https://wa.me/' + handoff.phone : 'https://web.whatsapp.com/'
+            })
+            res.writeHead(303, { Location: location })
+            return res.end()
+          }
           if (method === 'GET' && !action) {
             const detail = presentJob(job, user)
             const quote = detail.action?.reply && get('SELECT body FROM messages WHERE account=? AND phone=? AND id=?',
@@ -386,7 +444,7 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
             return send({ ...detail, quote, asset, attempts: all('SELECT * FROM attempts WHERE job=? ORDER BY number', id) })
           }
           if (method === 'POST') {
-            const body = await readJson(req)
+            const body = await readAuthenticatedJson()
             const result = transaction(() => {
               const fresh = engine.jobFor(id)
               if (resource === 'approvals' && action === 'decision') return engine.decide(fresh, user.id, body.decision, trace)
@@ -410,7 +468,7 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
       const account = getAccount(user, accountId)
       if (resource === 'accounts' && action === 'state' && method === 'PATCH') {
         requireRole(user, admins)
-        const { paused } = await readJson(req)
+        const { paused } = await readAuthenticatedJson()
         if (typeof paused !== 'boolean') throw err(400, 'Set paused to true or false.')
         transaction(() => {
           run('UPDATE accounts SET paused=? WHERE id=?', Number(paused), account.id)
@@ -422,30 +480,36 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
         requireRole(user, admins)
         if (account.mode === 'manual') throw err(409, 'This account uses manual handoffs.')
         const result = await provider.probe(account)
+        activeSession(sessionHash)
         const verified = result.status === 'ok' && String(result.data.id) === (account.mode === 'meta' ? account.phone_id : account.id)
         transaction(() => writeAudit(user, verified ? 'account.probe_ok' : 'account.probe_failed', account.id, null, trace))
         if (!verified) throw err(409, result.outcome ?? 'Provider returned a different account.')
         return send({ verified: true })
       }
       if (resource === 'accounts' && action === 'capabilities' && method === 'GET') {
-        return send({ mode: account.mode, paused: Boolean(account.paused),
-          configured: account.mode !== 'meta' || provider.configured(account),
-          capabilities: manualCapabilities.map(([id, name]) => ({ id, name, route: 'manual' })) })
+        const configured = account.mode !== 'meta' || provider.configured(account)
+        return send({ mode: account.mode, paused: Boolean(account.paused), configured,
+          capabilities: [
+            ...messagingCapabilities.map(([id, name]) => ({ id, name, route: account.mode === 'simulator' ? 'simulator' : 'api',
+              available: account.mode !== 'manual' && !account.paused && configured })),
+            ...Object.entries(handoffs).map(([id, [name]]) => ({ id, name, route: 'manual',
+              available: !account.paused && (id !== 'personal_message' || account.mode !== 'meta'), directChat: directChatHandoffs.has(id) }))
+          ] })
       }
       if (resource === 'simulate' && method === 'POST') {
         if (!demo || account.mode !== 'simulator') throw err(404, 'Simulator unavailable.')
         requireRole(user, writers)
-        const { phone, text, name } = await readJson(req)
+        const { phone, text, name } = await readAuthenticatedJson()
         if (!phoneOk(phone) || !stringOk(text, 4096)) throw err(400, 'Enter a valid phone and message.')
         transaction(() => {
           engine.inbound(account, { id: 'sim-in-' + randomUUID(), from: phone, type: 'text',
             text: { body: text }, timestamp: Math.floor(now() / 1000) }, name)
-          writeAudit(user, 'simulator.received', account.id, digest(phone), trace)
+          writeAudit(user, 'simulator.received', account.id, seal('contact', phone), trace)
         })
         return send({ received: true })
       }
       if (resource === 'contacts' || resource === 'conversations') {
-        requireRole(user, ['owner', 'admin', 'operator', 'reviewer'])
+        requireRole(user, resource === 'contacts' ? writers : [...writers, 'reviewer'])
         if (method === 'GET' && !id) {
           const q = likePattern((url.searchParams.get('q') ?? '').slice(0, 100))
           const unread = Number(url.searchParams.get('filter') === 'unread')
@@ -472,7 +536,7 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
         }
         if (resource === 'conversations' && method === 'PATCH' && phoneOk(id)) {
           requireRole(user, writers)
-          const { unread, state, assignee } = await readJson(req)
+          const { unread, state, assignee } = await readAuthenticatedJson()
           if (unread !== undefined && typeof unread !== 'boolean') throw err(400, 'Invalid unread state.')
           if (state !== undefined && !['open', 'resolved', 'archived', 'pinned'].includes(state)) throw err(400, 'Invalid conversation state.')
           const member = typeof assignee === 'string' ? users.get(`${user.workspace}:${assignee}`) : null
@@ -483,14 +547,19 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
             if (!saved) throw err(404, 'Conversation not found.')
             run('UPDATE contacts SET unread=?,state=?,assignee=? WHERE account=? AND phone=?',
               unread === undefined ? saved.unread : Number(unread), state ?? saved.state, assignee ?? saved.assignee, account.id, id)
-            writeAudit(user, 'conversation.updated', account.id, digest(id), trace)
+            writeAudit(user, 'conversation.updated', account.id, seal('contact', id), trace)
             return engine.contactFor(account.id, id)
           })
           return send(contact)
         }
-        if (resource === 'contacts' && method === 'POST') {
+        if (resource === 'contacts' && method === 'GET' && phoneOk(id) && action === 'consent') {
+          if (!engine.contactFor(account.id, id)) throw err(404, 'Contact not found.')
+          return send(all(`SELECT actor,consent,source,effective_at,recorded FROM consent_events
+            WHERE account=? AND phone=? ORDER BY seq DESC LIMIT 100`, account.id, id))
+        }
+        if (resource === 'contacts' && method === 'POST' && !id) {
           requireRole(user, writers)
-          const payload = await readJson(req)
+          const payload = await readAuthenticatedJson()
           const items = payload.contacts ?? [payload]
           if (!Array.isArray(items) || !items.length || items.length > 100) throw err(400, 'Import 1 to 100 contacts per request.')
           transaction(() => {
@@ -504,10 +573,8 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
               run(`INSERT INTO contacts(workspace,account,phone,name,label,updated) VALUES(?,?,?,?,?,?)
                 ON CONFLICT(account,phone) DO UPDATE SET name=excluded.name,label=excluded.label,updated=excluded.updated`,
               user.workspace, account.id, phone, name.trim(), label.trim(), now())
-              if (consent !== undefined) {
-                run('UPDATE contacts SET consent=?,source=? WHERE account=? AND phone=?', consent, source.trim(), account.id, phone)
-              }
-              writeAudit(user, consent === undefined ? 'contact.saved' : `contact.${consent}`, account.id, digest(phone), trace)
+              if (consent !== undefined) engine.recordConsent(account, phone, user.id, consent, source.trim(), trace)
+              else writeAudit(user, 'contact.saved', account.id, seal('contact', phone), trace)
             }
           })
           return send({ count: items.length })
@@ -523,14 +590,14 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
         }
         if (resource === 'jobs' && method === 'POST' && !id) {
           requireRole(user, writers)
-          const body = await readJson(req)
+          const body = await readAuthenticatedJson()
           const key = req.headers['idempotency-key']
-          const job = transaction(() => engine.insertJob(user.id, account, body, key, trace))
+          const job = transaction(() => engine.insertJob(user.id, getAccount(user, account.id), body, key, trace))
           return send(presentJob(job, user), 201)
         }
       }
       if (resource === 'media') {
-        requireRole(user, ['owner', 'admin', 'operator', 'reviewer'])
+        requireRole(user, writers)
         if (method === 'GET') return send(all('SELECT id,kind,filename,mime,created FROM media WHERE account=? ORDER BY created DESC LIMIT 100', account.id))
         if (method === 'POST') {
           requireRole(user, writers)
@@ -539,22 +606,30 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
           const spec = Object.hasOwn(mimeTypes, mime) ? mimeTypes[mime] : null
           const filename = url.searchParams.get('name')
           if (!spec || !stringOk(filename, 150) || /[/\\\x00-\x1f]/.test(filename)) throw err(400, 'Choose a JPEG, PNG, PDF or MP4 file with a valid filename.')
-          const bytes = await readBody(req, spec.size * 1024 * 1024)
-          const magic = Buffer.from(spec.signature, 'hex')
-          if (!bytes.subarray(spec.offset ?? 0, (spec.offset ?? 0) + magic.length).equals(magic)) throw err(400, 'File signature does not match the selected type.')
-          if (account.mode === 'meta') {
-            if (!env.MEDIA_SCANNER) throw err(503, 'Configure a media scanner before sending files to Meta.')
-            await scanFile(env.MEDIA_SCANNER, bytes)
+          if (activeUploads >= 2) throw err(429, 'Too many concurrent uploads. Try again shortly.')
+          activeUploads++
+          try {
+            const bytes = await readBody(req, spec.size * 1024 * 1024)
+            const magic = Buffer.from(spec.signature, 'hex')
+            if (!bytes.subarray(spec.offset ?? 0, (spec.offset ?? 0) + magic.length).equals(magic)) throw err(400, 'File signature does not match the selected type.')
+            if (account.mode === 'meta') {
+              if (!env.MEDIA_SCANNER) throw err(503, 'Configure a media scanner before sending files to Meta.')
+              await scanFile(env.MEDIA_SCANNER, bytes)
+            }
+            activeSession(sessionHash)
             if (settings().stopped || getAccount(user, account.id).paused) throw err(409, 'Media upload is paused.')
+            const localId = randomUUID()
+            const result = await provider.upload(account, { filename, mime, bytes, localId })
+            activeSession(sessionHash)
+            if (result.status !== 'ok' || !stringOk(result.data?.id, 255)) throw err(502, result.outcome ?? 'Media upload could not be verified.')
+            transaction(() => {
+              run('INSERT INTO media VALUES(?,?,?,?,?,?,?)', localId, account.id, result.data.id, spec.kind, filename, mime, now())
+              writeAudit(user, 'media.uploaded', account.id, localId, trace)
+            })
+            return send({ id: localId, kind: spec.kind }, 201)
+          } finally {
+            activeUploads--
           }
-          const localId = randomUUID()
-          const result = await provider.upload(account, { filename, mime, bytes, localId })
-          if (result.status !== 'ok' || !stringOk(result.data?.id, 255)) throw err(502, result.outcome ?? 'Media upload could not be verified.')
-          transaction(() => {
-            run('INSERT INTO media VALUES(?,?,?,?,?,?,?)', localId, account.id, result.data.id, spec.kind, filename, mime, now())
-            writeAudit(user, 'media.uploaded', account.id, localId, trace)
-          })
-          return send({ id: localId, kind: spec.kind }, 201)
         }
         if (method === 'DELETE' && uuidOk(id)) {
           requireRole(user, admins)
@@ -566,11 +641,11 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
         }
       }
       if (resource === 'templates') {
-        requireRole(user, ['owner', 'admin', 'operator', 'reviewer'])
+        requireRole(user, writers)
         if (method === 'GET') return send(all('SELECT * FROM templates WHERE account=? ORDER BY name,locale LIMIT 100', account.id))
         if (method === 'POST' || method === 'DELETE') {
           requireRole(user, admins)
-          const { name, locale, preview, variables } = await readJson(req)
+          const { name, locale, preview, variables } = await readAuthenticatedJson()
           if (!templateNameOk(name) || !localeOk(locale)) throw err(400, 'Enter a template name and locale.')
           if (method === 'POST') {
             if (!stringOk(preview, 4096) || !Number.isInteger(variables) || variables < 0 || variables > 20) {
@@ -603,10 +678,11 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
       }
       if (resource === 'assistant' && method === 'POST') {
         requireRole(user, writers)
-        const { command, useModel } = await readJson(req)
+        const { command, useModel } = await readAuthenticatedJson()
         if (useModel !== undefined && typeof useModel !== 'boolean') throw err(400, 'Choose whether to use drafting assistance.')
         const proposed = await planner.plan(command, useModel)
-        engine.requireEligible(account, proposed)
+        activeSession(sessionHash)
+        engine.requireEligible(getAccount(user, account.id), proposed)
         return send({ proposed })
       }
       if (resource === 'workflows') {
@@ -614,7 +690,7 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
         const present = row => ({ ...row, definition: JSON.parse(row.definition) })
         if (method === 'GET') return send(all('SELECT * FROM workflows WHERE account=? ORDER BY id,version DESC LIMIT 100', account.id).map(present))
         if (method === 'POST') {
-          const { name, keyword, response, sample } = await readJson(req)
+          const { name, keyword, response, sample } = await readAuthenticatedJson()
           if (action === 'test' || id === 'test') {
             if (!stringOk(keyword, 128) || typeof sample !== 'string' || sample.length > 4096) throw err(400, 'Enter a keyword and valid sample text.')
             return send({ matched: sample.toLowerCase().includes(keyword.trim().toLowerCase()) })
@@ -634,7 +710,7 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
         }
         if (method === 'PATCH' && id) {
           requireRole(user, admins)
-          const { version, status } = await readJson(req)
+          const { version, status } = await readAuthenticatedJson()
           if (!Number.isInteger(version) || !['published', 'paused'].includes(status)) throw err(400, 'Choose a version and workflow state.')
           transaction(() => {
             const row = get('SELECT * FROM workflows WHERE id=? AND version=? AND account=?', id, version, account.id)
@@ -680,7 +756,9 @@ export function createApp({ env = process.env, fetcher, modelFetcher, database }
     }
   }
 
-  const server = createServer(handle)
+  const server = createServer({ headersTimeout: 10000, requestTimeout: 35000,
+    connectionsCheckingInterval: 1000, keepAliveTimeout: 5000, maxHeaderSize: 8192 }, handle)
+  server.maxRequestsPerSocket = 500
   let work
   const startWorker = () => {
     if (work) return

@@ -1,18 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { digest, json, now } from './store.js'
+import { directChatHandoffs, handoffs } from './capabilities.js'
 
 export const hour = 3600000
 export const day = 24 * hour
 export const mediaKinds = ['image', 'video', 'audio', 'document']
-const handoffs = {
-  account_security: 'Use account or linked-device settings. Complete any identity checks in WhatsApp.',
-  chat_change: 'Open the specified chat in WhatsApp. Confirm the target and apply the requested change.',
-  contact_block: 'Open the contact in WhatsApp and apply the requested block setting.',
-  group_change: 'Ask an authorized group administrator to review and apply the change.',
-  publish_status: 'Review the audience and publish the approved copy from WhatsApp at the scheduled time.',
-  call: 'Confirm recipient consent and place the call through a supported WhatsApp interface.',
-  privacy_setting: 'Open WhatsApp settings and review the requested change before applying it.'
-}
 export const phoneOk = value => typeof value === 'string' && /^[1-9]\d{6,14}$/.test(value)
 export const templateNameOk = value => typeof value === 'string' && /^[a-z0-9_]{1,100}$/.test(value)
 export const localeOk = value => typeof value === 'string' && /^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(value)
@@ -22,7 +14,6 @@ export const uuidOk = value => typeof value === 'string' && /^[\da-f-]{36}$/.tes
 export const err = (code, message) => Object.assign(new Error(message), { code })
 const weights = { accepted: 0, sent: 1, failed: 2, delivered: 3, read: 4 }
 const knownReceipt = state => ['sent', 'failed', 'delivered', 'read'].includes(state)
-const actionHash = job => digest(json([job.id, job.workspace, job.account, job.actor, job.payload, job.due, job.expires]))
 
 function parseDate(value, label) {
   if (typeof value !== 'string' || !/(?:Z|[+-]\d{2}:\d{2})$/.test(value) || !Number.isFinite(Date.parse(value))) {
@@ -33,12 +24,16 @@ function parseDate(value, label) {
 
 export function validateAction(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw err(400, 'Enter an action.')
-  const { kind, phone, text, template, locale, variables = [], reply, media, operation, target } = input
+  const { kind, phone, text, template, locale, variables = [], reply, media, operation, target,
+    options, button, emoji, latitude, longitude, name } = input
   if (kind === 'manual') {
     if (!Object.hasOwn(handoffs, operation) || !stringOk(target, 160) || !stringOk(text, 1024)) {
       throw err(400, 'Choose a manual operation and enter the target and instructions.')
     }
-    return { kind, operation, target: target.trim(), text: text.trim(), guidance: handoffs[operation] }
+    if ((operation === 'personal_message' || phone !== undefined) && (!directChatHandoffs.has(operation) || !phoneOk(phone))) {
+      throw err(400, 'Enter the target’s international number for this direct chat.')
+    }
+    return { kind, operation, target: target.trim(), text: text.trim(), guidance: handoffs[operation][1], ...(phone ? { phone } : {}) }
   }
   if (!phoneOk(phone)) throw err(400, 'Enter the international phone number using digits only.')
   if (reply && !stringOk(reply, 255)) throw err(400, 'Invalid quoted message ID.')
@@ -49,24 +44,47 @@ export function validateAction(input) {
     return { ...base, template, locale, variables }
   }
   if (mediaKinds.includes(kind) && uuidOk(media)) return { ...base, media }
+  if (kind === 'reaction' && reply && ['👍', '❤️', '😂', '😮', '😢', '🙏', ''].includes(emoji)) return { ...base, emoji }
+  if (kind === 'location' && !reply && Number.isFinite(latitude) && Number.isFinite(longitude) &&
+      Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180 && (name === undefined || stringOk(name, 100))) {
+    return { ...base, latitude, longitude, ...(name ? { name: name.trim() } : {}) }
+  }
+  if (['buttons', 'list'].includes(kind) && !reply && stringOk(text, 1024) && Array.isArray(options) &&
+      options.length > 0 && options.length <= (kind === 'buttons' ? 3 : 10) &&
+      options.every(option => stringOk(option, kind === 'buttons' ? 20 : 24)) &&
+      new Set(options.map(option => option.trim().toLowerCase())).size === options.length &&
+      (kind !== 'list' || stringOk(button, 20))) {
+    return { ...base, text: text.trim(), options: options.map(option => option.trim()), ...(kind === 'list' ? { button: button.trim() } : {}) }
+  }
   throw err(400, 'Enter valid action content and choose a supported message type.')
 }
 
 export function createEngine(store, provider, canDispatch) {
-  const { get, all, run, audit, transaction } = store
+  const { get, all, run, audit, transaction, seal } = store
+  const approvalHash = (job, reviewer, approvalExpires) => seal('approval',
+    json([job.id, job.workspace, job.account, job.actor, job.payload, job.due, job.expires, reviewer, approvalExpires]))
   const accountFor = job => get('SELECT * FROM accounts WHERE workspace=? AND id=?', job.workspace, job.account)
   const jobFor = id => get('SELECT * FROM jobs WHERE id=?', id)
   const contactFor = (account, phone) => get('SELECT * FROM contacts WHERE account=? AND phone=?', account, phone)
 
   function requireEligible(account, action) {
     if (account.paused) throw err(409, 'The account is paused.')
-    if (action.kind === 'manual') return
+    if (action.kind === 'manual') {
+      if (action.operation === 'personal_message') {
+        if (account.mode === 'meta') throw err(409, 'Choose a separately configured personal handoff account.')
+        if (contactFor(account.id, action.phone)?.consent !== 'opted_in') throw err(409, 'The recipient needs an active recorded opt-in.')
+      }
+      return
+    }
     if (account.mode === 'manual') throw err(409, 'Choose a messaging account or create a manual handoff.')
-    if (account.mode === 'meta' && !provider.configured(account)) throw err(409, 'Set the Meta Graph version and account token first.')
+    if (account.mode === 'meta' && !provider.configured(account)) throw err(409, 'Configure the trusted Meta account binding, Graph version and token first.')
     const contact = contactFor(account.id, action.phone)
     if (contact?.consent !== 'opted_in') throw err(409, 'The recipient needs an active recorded opt-in.')
-    if (action.reply && !get('SELECT id FROM messages WHERE account=? AND phone=? AND id=?', account.id, action.phone, action.reply)) {
-      throw err(409, 'The quoted message is unavailable in this conversation.')
+    if (action.reply) {
+      const message = get('SELECT id,kind FROM messages WHERE account=? AND phone=? AND id=?', account.id, action.phone, action.reply)
+      if (!message || (action.kind === 'reaction' && ['reaction', 'unsupported'].includes(message.kind))) {
+        throw err(409, 'The reference message is unavailable for this action in the selected conversation.')
+      }
     }
     if (action.kind === 'template') {
       const template = get('SELECT * FROM templates WHERE account=? AND name=? AND locale=?', account.id, action.template, action.locale)
@@ -125,7 +143,7 @@ export function createEngine(store, provider, canDispatch) {
       requireEligible(account, JSON.parse(job.payload).action)
       const expires = Math.min(job.expires, now() + 7 * day)
       if (expires <= job.due) throw err(409, 'Approve no more than seven days before dispatch.')
-      run('UPDATE jobs SET approval_hash=?, reviewer=?, approval_expires=? WHERE id=?', actionHash(job), actor, expires, job.id)
+      run('UPDATE jobs SET approval_hash=?, reviewer=?, approval_expires=? WHERE id=?', approvalHash(job, actor, expires), actor, expires, job.id)
       updateStatus(job, 'queued', 'Approved', actor, trace)
     } else if (['reject', 'revise'].includes(decision)) {
       run('UPDATE jobs SET reviewer=? WHERE id=?', actor, job.id)
@@ -156,11 +174,26 @@ export function createEngine(store, provider, canDispatch) {
     const current = get('SELECT state FROM messages WHERE account=? AND id=?', account.id, id)?.state
     if (current && (weights[current] ?? -1) >= weights[state]) return
     run('UPDATE jobs SET provider_id=? WHERE id=?', id, job.id)
-    const body = action.text ?? action.preview ?? action.template ?? action.kind
+    const body = action.text ?? action.preview ?? action.template ??
+      (action.kind === 'reaction' ? (action.emoji ? 'Reacted with ' + action.emoji : 'Removed reaction') :
+        action.kind === 'location' ? [action.name, action.latitude + ', ' + action.longitude].filter(Boolean).join(' · ') : action.kind)
     run(`INSERT INTO messages VALUES(?,?,?,'outbound',?,?,?,?)
       ON CONFLICT(account,id) DO UPDATE SET state=excluded.state`, account.id, id, action.phone, action.kind, body, state, now())
     const status = state === 'failed' ? 'failed' : weights[state] >= weights.delivered ? 'succeeded' : 'verifying'
     updateStatus(job, status, `Delivery: ${state}`, 'provider')
+  }
+
+  function recordConsent(account, phone, actor, consent, source, trace, effectiveAt = now()) {
+    const recorded = now()
+    const latest = get('SELECT effective_at FROM consent_events WHERE account=? AND phone=? ORDER BY seq DESC LIMIT 1', account.id, phone)
+    if (actor === 'provider' && latest?.effective_at >= effectiveAt + 1000) return false
+    const eventTime = Math.min(effectiveAt, recorded)
+    run('INSERT INTO consent_events(account,phone,actor,consent,source,effective_at,recorded) VALUES(?,?,?,?,?,?,?)',
+      account.id, phone, actor, consent, source, eventTime, recorded)
+    run('UPDATE contacts SET consent=?,source=?,updated=? WHERE account=? AND phone=?',
+      consent, source, recorded, account.id, phone)
+    audit(account.workspace, actor, `contact.${consent}`, { account: account.id, target: seal('contact', phone), trace })
+    return true
   }
 
   function inbound(account, message, profile = '') {
@@ -168,21 +201,29 @@ export function createEngine(store, provider, canDispatch) {
     const timestamp = Number(message.timestamp) * 1000
     if (!stringOk(id, 255) || !phoneOk(phone) || !Number.isSafeInteger(timestamp) || timestamp <= 0 ||
         timestamp + day * 30 < now() || timestamp > now() + 300000) return
-    const kind = type === 'text' || mediaKinds.includes(type) ? type : 'unsupported'
-    const body = kind === 'text' && typeof message.text?.body === 'string' ? message.text.body.slice(0, 4096) : ''
+    const selection = type === 'interactive' && (message.interactive?.button_reply?.title ?? message.interactive?.list_reply?.title)
+    const kind = ['text', 'reaction', 'location', 'interactive', ...mediaKinds].includes(type) ? type : 'unsupported'
+    let body = ''
+    if (kind === 'text' && typeof message.text?.body === 'string') body = message.text.body.slice(0, 4096)
+    if (kind === 'interactive' && stringOk(selection, 100)) body = selection
+    if (kind === 'reaction' && stringOk(message.reaction?.emoji, 32)) body = message.reaction.emoji
+    if (kind === 'location' && Number.isFinite(message.location?.latitude) && Number.isFinite(message.location?.longitude)) {
+      body = message.location.latitude + ', ' + message.location.longitude
+    }
     const stored = run("INSERT OR IGNORE INTO messages VALUES(?,?,?,'inbound',?,?,'received',?)",
       account.id, id, phone, kind, body, timestamp)
     if (!stored.changes) return
+    const windowEvent = !['reaction', 'unsupported'].includes(kind) ? Math.min(timestamp, now()) : null
     run(`INSERT INTO contacts(workspace,account,phone,name,updated,last_inbound,unread)
       VALUES(?,?,?,?,?,?,1) ON CONFLICT(account,phone) DO UPDATE SET
-      last_inbound=MAX(COALESCE(last_inbound,0),excluded.last_inbound), unread=unread+1`,
-    account.workspace, account.id, phone, typeof profile === 'string' ? profile.slice(0, 100) : '', now(), timestamp)
-    if (/^(?:stop|unsubscribe|opt[ -]?out)$/i.test(body.trim())) {
-      run("UPDATE contacts SET consent='opted_out',source='Inbound opt-out',updated=? WHERE account=? AND phone=?", now(), account.id, phone)
-      audit(account.workspace, 'provider', 'contact.opted_out', { account: account.id, target: digest(phone) })
+      last_inbound=CASE WHEN excluded.last_inbound IS NULL THEN last_inbound
+        ELSE MAX(COALESCE(last_inbound,0),excluded.last_inbound) END, unread=unread+1`,
+    account.workspace, account.id, phone, typeof profile === 'string' ? profile.slice(0, 100) : '', now(), windowEvent)
+    if (['text', 'interactive'].includes(kind) && /^(?:stop|unsubscribe|opt[ -]?out)$/i.test(body.trim())) {
+      recordConsent(account, phone, 'provider', 'opted_out', 'Inbound opt-out', null, timestamp)
       return
     }
-    if (kind !== 'text' || timestamp + day <= now()) return
+    if (!['text', 'interactive'].includes(kind) || !body || timestamp + day <= now()) return
     const versions = all("SELECT * FROM workflows WHERE account=? AND status='published'", account.id)
     for (const workflow of versions) {
       const { keyword, response } = JSON.parse(workflow.definition)
@@ -198,7 +239,7 @@ export function createEngine(store, provider, canDispatch) {
   }
 
   function requireDispatch(job, account, action) {
-    if (job.expires <= now() || job.approval_expires <= now() || job.approval_hash !== actionHash(job)) {
+    if (job.expires <= now() || job.approval_expires <= now() || job.approval_hash !== approvalHash(job, job.reviewer, job.approval_expires)) {
       throw err(409, 'Approval expired or payload changed.')
     }
     if (!canDispatch(job)) throw err(409, 'The requester or reviewer no longer has permission.')
@@ -325,5 +366,5 @@ export function createEngine(store, provider, canDispatch) {
     })
   }
 
-  return { accountFor, contactFor, jobFor, requireEligible, requireDispatch, insertJob, decide, updateStatus, recordReceipt, inbound, tick, releaseRateLimits }
+  return { accountFor, contactFor, jobFor, requireEligible, requireDispatch, insertJob, decide, updateStatus, recordReceipt, recordConsent, inbound, tick, releaseRateLimits }
 }

@@ -13,16 +13,25 @@ export function providerPayload(job, action, media) {
   }
   if (mediaKinds.has(kind)) payload[kind] = { id: media.provider_id }
   if (kind === 'document') payload.document.filename = media.filename
-  if (reply) payload.context = { message_id: reply }
+  if (kind === 'reaction') payload.reaction = { message_id: reply, emoji: action.emoji }
+  else if (reply) payload.context = { message_id: reply }
+  if (kind === 'location') payload.location = { latitude: action.latitude, longitude: action.longitude, ...(action.name ? { name: action.name } : {}) }
+  if (kind === 'buttons' || kind === 'list') {
+    const choices = action.options.map((title, index) => ({ id: 'choice-' + (index + 1), title }))
+    payload.type = 'interactive'
+    payload.interactive = { type: kind === 'buttons' ? 'button' : 'list', body: { text }, action: kind === 'buttons'
+      ? { buttons: choices.map(choice => ({ type: 'reply', reply: choice })) }
+      : { button: action.button, sections: [{ rows: choices }] } }
+  }
   return payload
 }
 
-export function createProvider(env, fetcher = fetch) {
+export function createProvider(env, fetcher = fetch, allowed = () => false) {
   const graph = 'https://graph.facebook.com'
   function credentials(account) {
     const token = env[`META_TOKEN_${account.phone_id}`]
     const version = env.META_GRAPH_VERSION
-    return /^v\d+\.\d+$/.test(version ?? '') && token ? { token, version } : null
+    return allowed(account) && /^v\d+\.\d+$/.test(version ?? '') && token ? { token, version } : null
   }
 
   async function graphRequest(account, suffix, { body, method = 'GET', objectId = account.phone_id } = {}) {

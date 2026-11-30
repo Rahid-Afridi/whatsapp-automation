@@ -27,7 +27,7 @@ const icons = {
 }
 const svg = key => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[key] ?? ''}</svg>`
 const groups = [
-  ['Workspace', [['/', 'Overview', 'home'], ['/inbox', 'Inbox', 'inbox'], ['/contacts', 'Contacts', 'users'], ['/media', 'Media library', 'media'], ['/accounts', 'Accounts', 'stack']]],
+  ['Workspace', [['/', 'Overview', 'home'], ['/inbox', 'Inbox', 'inbox'], ['/contacts', 'Contacts', 'users'], ['/media', 'Media library', 'media'], ['/accounts', 'Accounts', 'stack'], ['/handoffs', 'WhatsApp handoffs', 'send']]],
   ['Automation', [['/assistant', 'Command center', 'spark'], ['/workflows', 'Workflows', 'workflow'], ['/jobs', 'Jobs & schedules', 'clock'],
     ['/approvals', 'Approvals', 'shield'], ['/business', 'Business tools', 'box'], ['/groups', 'Groups', 'users'], ['/publishing', 'Publishing', 'send'], ['/calls', 'Calls & voice', 'call']]],
   ['Administration', [['/engines', 'Engines', 'engine'], ['/reports', 'Reports', 'report'], ['/audit', 'Audit log', 'audit'], ['/settings', 'Settings', 'settings']]]
@@ -65,6 +65,7 @@ let folderOpen = false
 const currentAccount = () => accounts.find(account => account.id === accountId)
 const roleIn = (...roles) => roles.includes(session?.user.role)
 const canWrite = () => roleIn('owner', 'admin', 'operator')
+const canMessage = () => canWrite() && currentAccount()?.mode !== 'manual'
 const canAdmin = () => roleIn('owner', 'admin')
 const canReview = () => roleIn('owner', 'admin', 'reviewer')
 const canAudit = () => roleIn('owner', 'admin', 'auditor')
@@ -117,8 +118,9 @@ function loginView(demo) {
 function allowedPath(path) {
   if (['/reports', '/audit'].includes(path)) return canAudit()
   if (path === '/approvals') return canReview()
-  if (['/inbox', '/contacts', '/media', '/business'].includes(path)) return !roleIn('auditor')
-  if (['/assistant', '/workflows', '/groups', '/publishing', '/calls'].includes(path)) return canWrite()
+  if (['/accounts', '/settings', '/engines'].includes(path)) return canAdmin()
+  if (path === '/inbox') return !roleIn('auditor')
+  if (['/contacts', '/media', '/business', '/assistant', '/workflows', '/groups', '/publishing', '/calls', '/handoffs'].includes(path)) return canWrite()
   return true
 }
 
@@ -168,7 +170,7 @@ function jobTable(jobs) {
 async function overview() {
   const data = await request(resource('overview'))
   const account = currentAccount()
-  const actions = `${button('Refresh', { icon: 'refresh', 'data-click': 'refresh' })}${canWrite() ? button('New message', { icon: 'plus', primary: true, 'data-click': 'compose' }) : ''}`
+  const actions = `${button('Refresh', { icon: 'refresh', 'data-click': 'refresh' })}${canMessage() ? button('New message', { icon: 'plus', primary: true, 'data-click': 'compose' }) : (canWrite() ? link('/handoffs', 'New handoff', true) : '')}`
   const metrics = [
     ['Pending approvals', data.approvals, 'shield', 'purple', canReview() ? '/approvals' : '/jobs'],
     ['Queued jobs', data.queued, 'clock', 'blue', '/jobs?status=queued'],
@@ -178,13 +180,13 @@ async function overview() {
   return `${heading('Overview', 'Monitor message delivery, scheduled jobs and approvals.', actions)}
     <div class="account-banner"><div class="banner-icon">${svg('engine')}</div><div class="banner-copy"><strong>${escape(account.name)}</strong>
     <span>${escape(account.mode === 'simulator' ? 'Simulator · uses synthetic data' : account.mode === 'meta' ? 'WhatsApp Business Cloud API' : 'Manual handoff account')}</span></div>
-    ${chip(data.stopped || account.paused ? 'paused' : 'active')}${link('/accounts', 'Manage account', false, 'arrow')}</div>
+    ${chip(data.stopped || account.paused ? 'paused' : 'active')}${canAdmin() ? link('/accounts', 'Manage account', false, 'arrow') : ''}</div>
     <section class="metrics" aria-label="Job totals">${metrics.map(([label, count, icon, color, path]) =>
       `<a class="metric" href="${path}" data-route><span class="metric-top"><span class="metric-icon ${color}">${svg(icon)}</span>${svg('arrow')}</span>
       <strong>${count}</strong><span>${label}</span></a>`).join('')}</section>
     <div class="overview-grid">${card('Recent jobs', jobTable(data.recent), link('/jobs', 'View all jobs', false, 'arrow'))}
     ${card('Quick actions', `<div class="quick-actions">
-      ${canWrite() ? `<button data-click="compose"><span class="quick-icon">${svg('send')}</span><span><b>Compose message</b><small>Draft text, media or a template</small></span>${svg('arrow')}</button>` : ''}
+      ${canMessage() ? `<button data-click="compose"><span class="quick-icon">${svg('send')}</span><span><b>Compose message</b><small>Draft text, media or a template</small></span>${svg('arrow')}</button>` : ''}
       ${allowedPath('/inbox') ? `<a href="/inbox" data-route><span class="quick-icon">${svg('inbox')}</span><span><b>Open inbox</b><small>Read account conversations</small></span>${svg('arrow')}</a>` : ''}
       <a href="/jobs" data-route><span class="quick-icon">${svg('clock')}</span><span><b>Inspect jobs</b><small>Review job updates and delivery</small></span>${svg('arrow')}</a>
       ${canAdmin() ? `<a href="/settings" data-route><span class="quick-icon">${svg('shield')}</span><span><b>Dispatch controls</b><small>Pause or resume workspace dispatch</small></span>${svg('arrow')}</a>` : ''}
@@ -236,9 +238,12 @@ async function inbox() {
       button('Conversation settings', { 'data-click': 'thread-settings', 'data-id': phone }) : ''}</header>
     <div class="transcript">${older}${messages.length ? messages.map(message => `<div class="message ${message.direction}">
       <p>${escape(message.body || titleCase(message.kind))}</p><small>${escape(date(message.created))} · ${escape(titleCase(message.state))}</small>
-      ${canWrite() ? button('Quote', { 'data-click': 'quote', 'data-phone': phone, 'data-id': message.id }) : ''}</div>`).join('') :
+      ${canMessage() ? button('Quote', { 'data-click': 'quote', 'data-phone': phone, 'data-id': message.id }) : ''}
+      ${canMessage() && !['reaction','unsupported'].includes(message.kind)
+        ? button('React', { 'data-click': 'react', 'data-phone': phone, 'data-id': message.id }) : ''}</div>`).join('') :
       empty('No messages on file', 'Message history appears as events arrive.')}</div>
-    ${canWrite() ? `<footer>${chip(contact.consent)}${button('Draft reply', { primary: true, icon: 'send', 'data-click': 'compose', 'data-phone': phone })}</footer>` : ''}</section>` :
+    ${canWrite() ? `<footer>${chip(contact.consent)}${canMessage() ? button('Draft reply', { primary: true, icon: 'send', 'data-click': 'compose', 'data-phone': phone }) :
+        button('Draft personal message', { primary: true, icon: 'send', 'data-click': 'manual', 'data-phone': phone, 'data-operation': 'personal_message' })}</footer>` : ''}</section>` :
     card('Conversation', empty('Select a conversation', 'Choose a conversation to read its retained messages.'))
   return heading('Inbox', 'Review conversations, assign work and draft replies.', session.demo && canWrite() ?
     button('Simulate incoming', { icon: 'plus', 'data-click': 'simulate', 'data-phone': phone ?? '' }) : '') +
@@ -251,8 +256,10 @@ async function contacts() {
     button('Add contact', { primary: true, icon: 'plus', 'data-click': 'contact' }) + button('Import contacts', { 'data-click': 'import' }) : '') +
     card('Account contacts', filters('Search contacts') + (rows.length ? table(['Name', 'Phone', 'Consent', 'Label', ''], rows.map(row => [
       `<strong>${escape(row.name || 'Unnamed contact')}</strong><small>${escape(row.source)}</small>`, '+' + escape(row.phone),
-      chip(row.consent), escape(row.label || '—'), canWrite() ? button('Edit', { 'data-click': 'contact', 'data-id': row.phone,
-        'data-name': row.name, 'data-label': row.label, 'data-consent': row.consent, 'data-source': row.source }) : '—'
+      chip(row.consent), escape(row.label || '—'), `<div class="actions">
+        ${button('Consent history', { 'data-click': 'consent-history', 'data-id': row.phone })}
+        ${canWrite() ? button('Edit', { 'data-click': 'contact', 'data-id': row.phone, 'data-name': row.name,
+          'data-label': row.label, 'data-consent': row.consent, 'data-source': row.source }) : ''}</div>`
     ])) + pagination(rows.length) : empty('No contacts', 'Add a contact to record consent before messaging.', 'users')))
 }
 
@@ -268,7 +275,10 @@ async function jobs(approval = false) {
       ['Expires', date(job.expires, job.timezone)], ['Reviewer', job.reviewer],
       ['Approval expires', job.approval_expires ? date(job.approval_expires, job.timezone) : null],
       ['Latest update', job.outcome], ['Quoted message', act?.reply], ['Template', act?.template],
-      ['Locale', act?.locale], ['Media file', job.asset?.filename], ['Media ID', act?.media], ['Variables', act?.variables?.join(' · ')]
+      ['Locale', act?.locale], ['Media file', job.asset?.filename], ['Media ID', act?.media], ['Variables', act?.variables?.join(' · ')],
+      ['Handoff phone', act?.kind === 'manual' && act.phone ? '+' + act.phone : null], ['Menu button', act?.button],
+      ['Reaction', act?.kind === 'reaction' ? act.emoji || 'Remove reaction' : null],
+      ['Location', act?.kind === 'location' ? [act.name, act.latitude + ', ' + act.longitude].filter(Boolean).join(' · ') : null]
     ].filter(([, value]) => value)
     const decision = canReview() && job.status === 'awaiting_approval' && job.actor !== session.user.id
     const cancel = canWrite() && (canAdmin() || job.actor === session.user.id) && ['awaiting_approval','queued','rate_limited','manual_ready'].includes(job.status)
@@ -279,18 +289,20 @@ async function jobs(approval = false) {
         `<div><dt>${escape(label)}</dt><dd>${escape(value)}</dd></div>`).join('')}</dl>
         ${job.quote ? `<div class="preview"><h3>Quoted message</h3><p>${escape(job.quote)}</p></div>` : ''}
         ${act?.guidance ? `<div class="notice">${escape(act.guidance)}</div>` : ''}
-        ${act?.text || act?.preview ? `<div class="preview"><h3>Message preview</h3><p>${escape(act.text ?? act.preview)}</p></div>` : ''}
+        ${act?.text || act?.preview ? `<div class="preview"><h3>${act.kind === 'manual' ? 'Handoff instructions' : 'Message preview'}</h3>
+          <p>${escape(act.text ?? act.preview)}</p>${act.options ? `<ol>${act.options.map(option => `<li>${escape(option)}</li>`).join('')}</ol>` : ''}</div>` : ''}
         <div class="actions">${decision ? [
           ['Approve','approve'],['Request revision','revise'],['Reject','reject']
         ].map(([label, status]) => button(label, { primary: status === 'approve', 'data-click': 'decision', 'data-id': id, 'data-decision': status })).join('') : ''}
         ${cancel ? button('Cancel job', { 'data-click': 'cancel', 'data-id': id }) : ''}
+        ${complete && !session.demo ? `<a class="btn" href="/v1/jobs/${enc(id)}/open" target="_blank" rel="noopener noreferrer">Open in WhatsApp</a>` : ''}
         ${complete ? button('Record completion', { primary: true, 'data-click': 'complete', 'data-id': id }) : ''}</div></div>`) +
       card('Dispatch attempts', job.attempts.length ? table(['Attempt','Started','Ended','Outcome'], job.attempts.map(attempt =>
         [attempt.number, escape(date(attempt.started)), escape(date(attempt.ended)), escape(attempt.outcome ?? 'In progress')])) : empty('No attempts yet', 'Scheduled attempts will appear here.', 'clock'))
   }
   const status = qs().get('status') ?? ''
   const rows = await request(resource(approval ? 'approvals' : 'jobs', { status, offset: qs().get('offset') ?? 0 }))
-  if (!approval) return heading('Jobs & schedules', 'Track action progress, delivery and dispatch attempts.', canWrite() ?
+  if (!approval) return heading('Jobs & schedules', 'Track action progress, delivery and dispatch attempts.', canMessage() ?
     button('New scheduled message', { primary: true, icon: 'plus', 'data-click': 'compose' }) : '') +
     card('Account jobs', `<form class="filters" data-form="filter">${select('Status', 'status',
       [['','All'], ...['awaiting_approval','queued','verifying','succeeded','failed','uncertain','cancelled','rate_limited','manual_ready','rejected'].map(s => [s, titleCase(s)])], status)}
@@ -357,13 +369,25 @@ function manualPage() {
     ${button('New handoff', { primary: true, icon: 'plus', 'data-click': 'manual', 'data-operation': operation })}</div>`)
 }
 
+async function handoffsPage() {
+  const data = await request('/v1/accounts/' + enc(accountId) + '/capabilities')
+  const rows = data.capabilities.filter(item => item.route === 'manual')
+  return heading('WhatsApp handoffs', 'Prepare and review personal WhatsApp actions before opening them in the app.', link('/jobs', 'View jobs')) +
+    card('Available actions', table(['Operation','Target',''], rows.map(row => [
+      escape(row.name), row.directChat ? 'Chat or phone number' : 'Account, audience or setting',
+      row.available ? button('Prepare', { 'aria-label': 'Prepare ' + row.name, 'data-click': 'manual', 'data-operation': row.id,
+        'data-name': row.name, 'data-direct': String(row.directChat) }) : chip('unavailable')
+    ])))
+}
+
 async function engines() {
   const data = await request('/v1/accounts/' + enc(accountId) + '/capabilities')
   const connected = data.mode === 'meta' ? (data.configured ? 'configured' : 'configuration_required') : data.mode
   return heading('Automation engines', 'Check how operations are routed for the selected account.') +
     card('Capability registry', table(['Capability','Route','Availability'], [
       ['Business messaging', escape(data.mode === 'meta' ? 'Cloud API' : titleCase(data.mode)), chip(data.paused ? 'paused' : connected)],
-      ...data.capabilities.map(row => [escape(row.name), 'Operator handoff', chip('manual')])
+      ...data.capabilities.map(row => [escape(row.name), { manual: 'Operator handoff', api: 'Cloud API', simulator: 'Simulator' }[row.route],
+        chip(row.available ? 'available' : 'unavailable')])
     ]))
 }
 
@@ -425,7 +449,7 @@ function workspacePage() {
 const views = new Map([
   ['/', overview], ['/accounts', accountPage], ['/workspace', workspacePage], ['/inbox', inbox], ['/contacts', contacts],
   ['/media', mediaPage], ['/jobs', jobs], ['/approvals', () => jobs(true)], ['/business', business], ['/workflows', workflows],
-  ['/assistant', commandCenter], ...Object.keys(manualPages).map(path => [path, manualPage]), ['/engines', engines],
+  ['/assistant', commandCenter], ['/handoffs', handoffsPage], ...Object.keys(manualPages).map(path => [path, manualPage]), ['/engines', engines],
   ['/reports', reports], ['/audit', auditPage], ['/settings', settingsPage]
 ])
 
@@ -455,7 +479,8 @@ async function render(focus = false) {
     else if (!allowedPath(path)) content = empty('Access restricted', 'Your role does not have access to this page.', 'shield')
     else if (!accountId && !['/accounts','/workspace','/settings','/audit'].includes(path)) {
       content = heading(current.label, 'Select an account to use this page.') +
-        card('Account needed', empty('No accounts available', 'Open Accounts to review your workspace access.', 'engine'), link('/accounts', 'Open accounts'))
+        card('Account needed', empty('No accounts available', canAdmin() ? 'Open Accounts to configure a connection.' : 'Your workspace has no assigned accounts.', 'engine'),
+          canAdmin() ? link('/accounts', 'Open accounts') : '')
     } else content = await page()
     if (version !== viewVersion) return
     available = navigator.onLine
@@ -481,7 +506,7 @@ function dialog(title, fields, label, kind, data = {}) {
   node.setAttribute('aria-labelledby', 'dialog-title')
   node.innerHTML = `<header><h2 id="dialog-title">${escape(title)}</h2><button type="button" class="icon-button" data-click="close" aria-label="Close">${svg('close')}</button></header>
     <form class="form-grid" data-form="${kind}">${fields}<p role="alert" class="form-error" hidden></p>
-    <footer>${button('Cancel', { 'data-click': 'close' })}${submit(label)}</footer></form>`
+    <footer>${button(label ? 'Cancel' : 'Close', { 'data-click': 'close' })}${label ? submit(label) : ''}</footer></form>`
   document.body.append(node)
   activeDialog = { node, invoker: previous, data }
   node.addEventListener('close', () => {
@@ -496,17 +521,31 @@ function dialog(title, fields, label, kind, data = {}) {
 const scheduling = () => `<div class="field-row">
   ${formField('Scheduled time (optional)', 'due', 'type="datetime-local"')}
   ${formField('Time zone', 'timezone', 'required readonly', localZone)}</div>`
-async function compose(phone = '', text = '', reply = '') {
+async function compose(phone = '', text = '', reply = '', reaction = false) {
+  if (!canMessage()) throw new Error('Select a Business Cloud API or simulator account to send messages.')
   const [templates, media] = await Promise.all([request(resource('templates')), request(resource('media'))])
   dialog('Draft a message', `${formField('Recipient (international digits)', 'phone', 'required inputmode="numeric" pattern="[1-9][0-9]{6,14}"', phone)}
     ${reply ? `<p class="notice">Quoting message ${escape(reply)}</p>` : ''}
-    ${select('Message type', 'kind', [['text','Text'], ['template','Approved template'], ['media','Media']], 'text')}
+    ${select('Message type', 'kind', [['text','Text'], ['template','Approved template'], ['media','Media'],
+      ...(reply ? [['reaction','Reaction']] : [['buttons','Reply buttons'], ['list','List menu'], ['location','Location pin']])],
+      reaction ? 'reaction' : 'text')}
     <div data-kind="text">${area('Message', 'text', 'maxlength="4096" required', text)}</div>
     <div data-kind="template" hidden>${select('Template', 'template', [['','Choose a template'], ...templates.map(row =>
       [row.name + ':' + row.locale, row.name + ' · ' + row.locale])])}${area('Body variables, one per line', 'variables', 'maxlength="10240"')}</div>
     <div data-kind="media" hidden>${select('Media asset', 'media', [['','Choose an asset'], ...media.map(row =>
-      [row.id, row.filename + ' · ' + row.kind])])}</div>${scheduling()}`, 'Submit for review', 'compose',
+      [row.id, row.filename + ' · ' + row.kind])])}</div>
+    <div data-kind="buttons" hidden>${area('Message', 'text', 'required maxlength="1024"')}
+      ${area('One to three reply choices, one per line (20 characters each)', 'options', 'required maxlength="64"')}</div>
+    <div data-kind="list" hidden>${area('Message', 'text', 'required maxlength="1024"')}
+      ${formField('Open menu button label', 'button', 'required maxlength="20"')}
+      ${area('Up to ten list entries, one per line (24 characters each)', 'options', 'required maxlength="255"')}</div>
+    <div data-kind="location" hidden>${formField('Place name (optional)', 'name', 'maxlength="100"')}
+      ${formField('Latitude', 'latitude', 'type="number" step="any" min="-90" max="90" required')}
+      ${formField('Longitude', 'longitude', 'type="number" step="any" min="-180" max="180" required')}</div>
+    <div data-kind="reaction" hidden>${select('Emoji', 'emoji', [['👍','👍'],['❤️','❤️'],['😂','😂'],['😮','😮'],['😢','😢'],['🙏','🙏'],['','Remove reaction']], '👍')}</div>
+    ${scheduling()}`, 'Submit for review', 'compose',
   { reply, media, idempotency: crypto.randomUUID() })
+  updateMessageType(activeDialog.node, reaction ? 'reaction' : 'text')
 }
 
 function dateForInput(value) {
@@ -552,7 +591,7 @@ async function onClick(e) {
     return navigate('/login', true)
   }
   if (!available || !navigator.onLine) throw new Error('Connection unavailable. Refresh the workspace before making changes.')
-  if (click === 'compose' || click === 'quote') return compose(phone, '', click === 'quote' ? id : '')
+  if (['compose','quote','react'].includes(click)) return compose(phone, '', click !== 'compose' ? id : '', click === 'react')
   if (click === 'add-account') return dialog('Add an account',
     formField('Display name', 'name', 'required maxlength="100"') +
     select('Provider', 'mode', [[session.demo ? 'simulator' : 'meta', session.demo ? 'Simulator' : 'Meta Cloud API'], ['manual','Manual handoff']]) +
@@ -568,6 +607,13 @@ async function onClick(e) {
     return dialog(row.paused ? 'Resume the account' : 'Pause the account',
       `<p>${escape(row.name)} will ${row.paused ? 'be eligible for dispatch again.' : 'stop accepting new dispatches.'}</p>`,
     row.paused ? 'Resume account' : 'Pause account', 'account-state', { id, paused: !row.paused })
+  }
+  if (click === 'consent-history') {
+    const entries = await request(resource('contacts/' + enc(id) + '/consent'))
+    return dialog('Consent history for +' + id, entries.length
+      ? `<div class="table-wrap">${table(['Effective','Consent','Source','Actor'], entries.map(row => [
+        escape(date(row.effective_at)), chip(row.consent), escape(row.source), escape(row.actor)
+      ]))}</div>` : '<p>Current consent is shown on the contact. New decisions will appear here.</p>', null, 'consent-history')
   }
   if (click === 'contact') return dialog(id ? 'Edit contact' : 'Add contact',
     formField('International phone number', 'phone', 'required inputmode="numeric" pattern="[1-9][0-9]{6,14}"' + (id ? ' readonly' : ''), id) +
@@ -593,9 +639,14 @@ async function onClick(e) {
   if (click === 'cancel') return dialog('Cancel this job', '<p>The queued action will be cancelled.</p>', 'Cancel job', 'cancel', { id })
   if (click === 'complete') return dialog('Record manual completion',
     area('Evidence', 'evidence', 'maxlength="500" required'), 'Record completion', 'complete', { id })
-  if (click === 'manual') return dialog('Draft a manual handoff',
-    formField('Target', 'target', 'required maxlength="160"') + area('Instructions', 'text', 'required maxlength="1024"') + scheduling(),
-  'Submit for review', 'manual', { operation, idempotency: crypto.randomUUID() })
+  if (click === 'manual') {
+    const direct = el.dataset.direct === 'true' || operation === 'personal_message' || operation === 'call'
+    return dialog(name || 'Draft a manual handoff', formField('Target', 'target', 'required maxlength="160"', phone ? '+' + phone : '') +
+      (direct ? formField('International phone number', 'phone',
+        'inputmode="numeric" pattern="[1-9][0-9]{6,14}"' + (operation === 'personal_message' ? ' required' : ''), phone) : '') +
+      area(operation === 'personal_message' ? 'Message draft' : 'Instructions', 'text', 'required maxlength="1024"') + scheduling(),
+    'Submit for review', 'manual', { operation, idempotency: crypto.randomUUID() })
+  }
   if (click === 'media') return dialog('Upload an asset',
     '<label>File<input type="file" name="file" accept="image/jpeg,image/png,application/pdf,video/mp4,audio/mp4" required></label>',
   'Upload', 'media')
@@ -644,6 +695,15 @@ async function perform(form, fields, data) {
     case 'compose': {
       let action = { kind: fields.kind, phone: fields.phone, reply: data.reply || undefined }
       if (fields.kind === 'text') action.text = fields.text
+      if (['buttons','list'].includes(fields.kind)) {
+        action.text = fields.text
+        action.options = fields.options.split(/\r?\n/).filter(value => value.trim())
+        if (fields.kind === 'list') action.button = fields.button
+      }
+      if (fields.kind === 'location') {
+        Object.assign(action, { latitude: Number(fields.latitude), longitude: Number(fields.longitude), name: fields.name || undefined })
+      }
+      if (fields.kind === 'reaction') action.emoji = fields.emoji
       if (fields.kind === 'template') {
         const [template, locale] = fields.template.split(':')
         action = { ...action, template, locale, variables: fields.variables ? fields.variables.split(/\r?\n/).map(value => value.trim()) : [] }
@@ -659,7 +719,7 @@ async function perform(form, fields, data) {
       return 'Message submitted for review.'
     }
     case 'manual': {
-      const job = await submitJob(fields, { kind: 'manual', operation: data.operation, target: fields.target, text: fields.text }, data)
+      const job = await submitJob(fields, { kind: 'manual', operation: data.operation, target: fields.target, text: fields.text, phone: fields.phone || undefined }, data)
       activeDialog?.node.close()
       navigate('/jobs?id=' + enc(job.id))
       return 'Handoff submitted for review.'
@@ -742,7 +802,7 @@ document.addEventListener('submit', async event => {
   const form = event.target.closest('form[data-form]')
   if (!form) return
   event.preventDefault()
-  if (submitting) return
+  if (submitting || !form.querySelector('[type="submit"]')) return
   const errorArea = form.querySelector('.form-error')
   const submitButton = form.querySelector('[type="submit"]')
   if (errorArea) errorArea.hidden = true
@@ -777,15 +837,14 @@ document.addEventListener('change', event => {
     localStorage.setItem('account:' + session.user.workspace, accountId)
     navigate(location.pathname, true)
   }
-  if (target.name === 'kind' && activeDialog) {
-    for (const container of activeDialog.node.querySelectorAll('[data-kind]')) {
-      container.hidden = container.dataset.kind !== target.value
-      for (const element of container.querySelectorAll('input, select, textarea')) {
-        element.disabled = container.hidden
-      }
-    }
-  }
+  if (target.name === 'kind' && activeDialog) updateMessageType(activeDialog.node, target.value)
 })
+function updateMessageType(node, kind) {
+  for (const container of node.querySelectorAll('[data-kind]')) {
+    container.hidden = container.dataset.kind !== kind
+    for (const element of container.querySelectorAll('input, select, textarea')) element.disabled = container.hidden
+  }
+}
 addEventListener('popstate', () => render(true))
 addEventListener('offline', () => {
   available = false

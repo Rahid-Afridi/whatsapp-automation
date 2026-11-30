@@ -23,11 +23,12 @@ async function fixture(t, options = {}) {
   })
   const base = 'http://127.0.0.1:' + app.server.address().port
   async function call(path, { method = 'GET', body, raw, cookie, headers = {} } = {}) {
-    const response = await fetch(base + path, { method, headers: {
+    const response = await fetch(base + path, { method, redirect: 'manual', headers: {
+      ...(options.env?.APP_ORIGIN ? { Origin: options.env.APP_ORIGIN } : {}),
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
       ...(cookie ? { Cookie: cookie } : {}), ...headers
     }, body: raw ?? (body === undefined ? undefined : JSON.stringify(body)) })
-    const data = response.headers.get('content-type').includes('json') ? await response.json() : await response.text()
+    const data = response.headers.get('content-type')?.includes('json') ? await response.json() : await response.text()
     return { response, data, status: response.status }
   }
   async function login(username, workspace = 'demo', password = 'local-demo-password', code) {
@@ -158,6 +159,10 @@ test('enforces media ownership, MIME signature, manual capability and account ro
   const reviewer = await login('reviewer')
   const alternate = (await owner('/v1/accounts', write({ name: 'Another test account', mode: 'simulator' }))).data
   assert.equal((await reviewer('/v1/accounts', write({ name: 'Forbidden', mode: 'simulator' }))).status, 403)
+  assert.equal((await reviewer('/v1/accounts')).data.find(row => row.id === account).phone_id, undefined)
+  assert.equal((await reviewer(scoped('contacts'))).status, 403)
+  assert.equal((await reviewer(scoped('media'))).status, 403)
+  assert.equal((await reviewer(scoped('conversations'))).status, 200)
   assert.equal((await owner(scoped('media', account) + '&name=bad.pdf', { method: 'POST',
     raw: Buffer.from('bad'), headers: { 'Content-Type': 'application/pdf' } })).status, 400)
   const media = await owner(scoped('media') + '&name=invoice.pdf', { method: 'POST',
@@ -198,6 +203,8 @@ test('live-mode MFA and tenant boundaries, Graph payload, uncertain-send reconci
   writeFileSync(users, json(members), { mode: 0o600 })
   const key = 'synthetic-live-webhook-secret'
   const phoneId = '11223344'
+  const bindings = join(dir, 'bindings.json')
+  writeFileSync(bindings, json([{ workspace: 'alpha', phoneId, businessId }]), { mode: 0o600 })
   const calls = []
   let result
   const mock = async (url, options) => {
@@ -206,7 +213,9 @@ test('live-mode MFA and tenant boundaries, Graph payload, uncertain-send reconci
     throw new Error('Synthetic connection loss after dispatch')
   }
   const { call, login, engine, store } = await fixture(t, { fetcher: mock, env: {
-    APP_MODE: 'live', USERS_FILE: users, META_APP_SECRET: key, WEBHOOK_VERIFY_TOKEN: 'synthetic-liveness-verify',
+    APP_MODE: 'live', APP_ORIGIN: 'https://automation.example', INTEGRITY_KEY: '1a'.repeat(32),
+    USERS_FILE: users, META_ACCOUNT_BINDINGS_FILE: bindings,
+    META_APP_SECRET: key, WEBHOOK_VERIFY_TOKEN: 'synthetic-liveness-verify',
     META_GRAPH_VERSION: 'v99.0', ['META_TOKEN_' + phoneId]: 'synthetic-provider-token'
   } })
   const code = currentCode(seeds[0])
@@ -216,7 +225,12 @@ test('live-mode MFA and tenant boundaries, Graph payload, uncertain-send reconci
   const other = await login('owner', 'beta', password, code)
   const reviewer = await login('reviewer', 'alpha', password, currentCode(seeds[1]))
   assert.equal((await call('/v1/login', write({ username: 'owner', workspace: 'alpha', password, code }))).status, 401)
-  const row = (await owner('/v1/accounts', write({ name: 'Live test', mode: 'meta', phoneId, businessId }))).data
+  assert.equal((await owner('/v1/settings', { method: 'PATCH', body: { stopped: true },
+    headers: { Origin: 'https://sibling.example' } })).status, 403)
+  const providerAccount = { name: 'Live test', mode: 'meta', phoneId, businessId }
+  assert.equal((await other('/v1/accounts', write(providerAccount))).status, 403)
+  assert.equal((await owner('/v1/accounts', write({ ...providerAccount, businessId: '9999' }))).status, 403)
+  const row = (await owner('/v1/accounts', write(providerAccount))).data
   assert.equal((await other('/v1/accounts')).data.length, 0)
   assert.equal((await other(scoped('contacts', row.id))).status, 404)
   await postEvent(call, { messages: [incoming('live-inbound', 'Please help')] }, key, phoneId)
@@ -259,6 +273,28 @@ test('live-mode MFA and tenant boundaries, Graph payload, uncertain-send reconci
   assert.equal(retried.due, approvedDue)
   assert.equal(retried.attempts.length, 2)
   assert.equal(calls.length, 3)
+  const personal = (await owner('/v1/accounts', write({ name: 'Personal account', mode: 'manual' }))).data
+  const personalAction = { kind: 'manual', operation: 'personal_message', target: 'Authorized test contact', phone,
+    text: 'Sensitive draft stays in the workspace' }
+  assert.equal((await submit(owner, personalAction, 'cross-channel', row.id)).status, 409)
+  assert.equal((await submit(owner, personalAction, 'before-consent', personal.id)).status, 409)
+  await owner(scoped('contacts', personal.id), write({ phone, consent: 'opted_in', source: 'Personal contact permission' }))
+  const manual = (await submit(owner, personalAction, 'live-handoff', personal.id)).data
+  const url = '/v1/jobs/' + manual.id + '/open'
+  assert.equal((await owner(url)).status, 409)
+  await approve(reviewer, manual)
+  await engine.tick()
+  assert.equal((await reviewer(url)).status, 403)
+  assert.equal((await other(url)).status, 404)
+  const open = await owner(url)
+  assert.equal(open.status, 303)
+  assert.equal(open.response.headers.get('location'), 'https://wa.me/' + phone)
+  assert.equal(open.response.headers.get('referrer-policy'), 'no-referrer')
+  assert.match(store.verifyAudit().alpha, /^h1:/)
+  await owner('/v1/settings', { method: 'PATCH', body: { stopped: true } })
+  assert.equal((await owner(url)).status, 409)
+  store.run('UPDATE session_authorizations SET last_seen=?', Date.now() - 31 * 60000)
+  assert.equal((await owner('/v1/session')).status, 401)
 })
 
 test('blocks a modified approval before creating a dispatch attempt', async t => {
@@ -287,10 +323,53 @@ test('checks Meta approval, locale and exact template body before dispatch', asy
     assert.equal(path.pathname, '/v99.0/' + businessId + '/message_templates')
     assert.equal(path.searchParams.get('name'), template.template)
     return Response.json({ data: [templateRow] })
-  })
+  }, () => true)
   assert.equal((await provider.verifyTemplate(account, template)).status, 'ok')
   assert.equal((await provider.verifyTemplate(account, { ...template, preview: 'Changed' })).status, 'failed')
   templateRow.status = 'REJECTED'
   assert.equal((await provider.verifyTemplate(account, template)).status, 'failed')
   assert.equal(providerPayload({ id: 'test' }, template).template.components[0].parameters[0].text, 'Aisha')
+})
+
+test('interactive messages, location and reactions are typed, opted in and separately approved', async t => {
+  const { login, engine } = await fixture(t)
+  const operator = await login('operator')
+  const reviewer = await login('reviewer')
+  const { providerPayload } = await import('../src/provider.js')
+  const messages = [
+    { kind: 'buttons', phone, text: 'Choose an option.', options: ['Support', 'Billing'] },
+    { kind: 'list', phone, text: 'Choose a service.', button: 'View services', options: ['Repairs', 'Delivery'] },
+    { kind: 'location', phone, latitude: 0, longitude: 90, name: 'Pickup point' },
+    { kind: 'reaction', phone, reply: 'sample-0', emoji: '👍' }
+  ]
+  for (const input of messages) {
+    const response = await submit(operator, input, input.kind)
+    assert.equal(response.status, 201, JSON.stringify(response.data))
+    await approve(reviewer, response.data)
+    await engine.tick()
+    assert.equal((await operator('/v1/jobs/' + response.data.id)).data.status, 'succeeded')
+  }
+  assert.equal((await submit(operator, { ...messages[0], options: ['Support', ' support '] }, 'dup')).status, 400)
+  assert.equal((await submit(operator, { ...messages[2], longitude: 181 }, 'invalid-location')).status, 400)
+  assert.equal((await submit(operator, { ...messages[3], reply: 'sample-1' }, 'foreign-quote')).status, 409)
+  const wire = messages.map(input => providerPayload({ id: 'job' }, input))
+  assert.deepEqual(wire[0].interactive.action.buttons[0], { type: 'reply', reply: { id: 'choice-1', title: 'Support' } })
+  assert.equal(wire[1].interactive.action.sections[0].rows[1].title, 'Delivery')
+  assert.deepEqual(wire[2].location, { latitude: 0, longitude: 90, name: 'Pickup point' })
+  assert.deepEqual(wire[3].reaction, { message_id: 'sample-0', emoji: '👍' })
+  assert.equal(wire[3].context, undefined)
+})
+
+test('consent records preserve evidence and stale opt-outs do not override explicit newer consent', async t => {
+  const { call, login, store } = await fixture(t)
+  const operator = await login('operator')
+  const optedIn = write({ phone, consent: 'opted_in', source: 'Authorized test form' })
+  assert.equal((await operator(scoped('contacts'), optedIn)).status, 200)
+  await postEvent(call, { messages: [incoming('older-optout', 'STOP', Math.floor(Date.now() / 1000) - 15)] })
+  assert.equal((await operator(scoped('contacts/' + phone + '/consent'))).data[0].consent, 'opted_in')
+  await postEvent(call, { messages: [incoming('fresh-optout', 'STOP')] })
+  const history = (await operator(scoped('contacts/' + phone + '/consent'))).data
+  assert.equal(history[0].consent, 'opted_out')
+  assert.equal(history[1].source, 'Authorized test form')
+  assert.throws(() => store.run('DELETE FROM consent_events'), /append only/)
 })
