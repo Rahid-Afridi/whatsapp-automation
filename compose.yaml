@@ -1,0 +1,13 @@
+services:
+  workspace:
+    build: .
+    init: true
+    environment:
+      APP_MODE: demo
+      DATABASE_PATH: /app/data/demo.sqlite
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - workspace_data:/app/data
+volumes:
+  workspace_data:
