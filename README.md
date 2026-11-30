@@ -19,7 +19,7 @@ Run the automated HTTP and integration suite with `npm test`. The app can also r
 - **Messaging.** Text, quoted replies, supported media and approved body-only templates. Contacts require explicit recorded opt-in. A signed inbound opt-out blocks dispatch. Free-form text and media require a recent inbound message.
 - **Review and scheduling.** Every external action requires a different authorized reviewer. The recorded approval binds the exact action, recipient, schedule and expiry. The worker checks eligibility again before dispatch. The request API deduplicates submissions and the worker avoids resending after an ambiguous response.
 - **Inbox and contacts.** Search retained webhook conversations, filter unread, assign an operator, update local state, import contacts and record consent evidence. The inbox displays only messages received or sent through this system.
-- **Workflows and command center.** Versioned keyword triggers create replies for review. Operators can test a rule with a sample before an administrator publishes it. An explicit command format creates an editable, typed draft.
+- **Workflows and command center.** Versioned keyword triggers create replies for review. Operators can test a rule with a sample before an administrator publishes it. An explicit command format creates an editable, typed draft, with optional model-assisted wording in live mode.
 - **Operations.** Roles and account scopes, TOTP in live mode, provider account probing, account pause, workspace emergency stop, attempt records, hash-chained audit, CSV reports and local retention.
 - **Manual handoffs.** Account, native chat, contact, group, publication, call and privacy changes can be reviewed, scheduled and completed with operator evidence.
 

@@ -18,6 +18,10 @@ Use a Meta developer app in a WhatsApp Business portfolio, a Meta-provided test 
 4. Draft a message as an operator. Approve it using another authorized identity. Verify the outbound WhatsApp message and recorded delivery status in **Jobs & schedules**. Provider acceptance alone places the job in **Verifying**. A delivered or read event advances it to **Succeeded**.
 5. Test inbound opt-out using `STOP`, `UNSUBSCRIBE` or `OPT OUT`. Test duplicate webhook events, account pause, emergency stop and recovery before enabling any real workflow.
 
+## Optional drafting assistance
+
+Set `OPENAI_MODEL` to a model that supports structured outputs and `OPENAI_API_KEY` to a scoped key. The command center offers a checkbox to draft the message from instructions. The model receives the operator's drafting text. Recipient resolution, consent checks and review happen inside the workspace. Keep personal or confidential data out of drafting instructions unless your provider and data processing arrangements cover that use.
+
 ## Media, retention and recovery
 
 Live uploads require `MEDIA_SCANNER` pointing to ClamAV `clamscan` or an equivalent executable using its compatible stdin and exit-code contract. Keep the scanner signatures current. The provided container runs the simulator and leaves scanner installation to the live environment. The application checks file size and signature, scans before upload, and stores a provider reference. Supported formats are JPEG, PNG, PDF, MP4 video and MP4 audio, subject to Meta's media codec and format restrictions.

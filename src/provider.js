@@ -76,11 +76,11 @@ export function createProvider(env, fetcher = fetch) {
         return { status: 'failed', outcome: 'Unable to verify template with Meta before sending' }
       }
       const matching = result.data.data.filter(row =>
-        row.name === action.template && row.language === action.locale && row.status === 'APPROVED')
+        row?.name === action.template && row.language === action.locale && row.status === 'APPROVED')
       const template = matching.length === 1 ? matching[0] : null
       if (!template || ![undefined, 'POSITIONAL'].includes(template.parameter_format) ||
           template.components?.length !== 1 || template.components[0]?.type !== 'BODY' ||
-          template.components[0]?.text?.trim() !== action.preview) {
+          typeof template.components[0]?.text !== 'string' || template.components[0].text.trim() !== action.preview) {
         return { status: 'failed', outcome: 'Meta template is unapproved, changed or outside supported body-only format' }
       }
       return { status: 'ok' }

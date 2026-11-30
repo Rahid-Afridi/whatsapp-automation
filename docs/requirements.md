@@ -18,7 +18,7 @@ The initial implementation uses Node.js 24, SQLite and browser-native modules in
 | FR/UI-08 Publishing | Draft and schedule an approval-bound publication handoff | Verified native publication, audience and attachment controls |
 | FR/UI-09 Calls | Approval-bound call handoff | Calling eligibility, events, routing and consented audio processing |
 | FR/UI-10 Business tools | Register, verify at dispatch and retire approved Meta template references | Profile, catalog, Flows, interactive messages, greetings and away rules |
-| FR/UI-11 Command center | Deterministic commands create editable typed text drafts | Model-based intent extraction, multimodal inputs and additional command schemas |
+| FR/UI-11 Command center | Typed text drafts with deterministic parsing and optional model-assisted wording | Multimodal inputs and additional command schemas |
 | FR/UI-12 Workflows | Test, version, publish and pause bounded inbound keyword rules that create reviewable jobs | Graph editor, connectors, recurring and event-based triggers beyond inbound text |
 | FR/UI-13 Scheduler | Durable jobs, UTC and original time zone, cancellation and attempts, bounded rate-limit retries and uncertain-outcome reconciliation | Dedicated worker infrastructure, generalized recurring schedules and operator reconciliation UI |
 | FR/UI-14 Approvals | Independent approve, reject and revision decisions, immutable action hash and expiry | Approval tiers and visual revision comparison |

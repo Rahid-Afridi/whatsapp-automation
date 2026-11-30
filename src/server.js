@@ -9,6 +9,7 @@ import { openStore, digest, json, now } from './store.js'
 import { fixedCompare, hashPassword, roles, totpStep } from './auth.js'
 import { createEngine, day, err, idOk, localeOk, phoneOk, stringOk, templateNameOk, uuidOk } from './engine.js'
 import { createProvider } from './provider.js'
+import { createPlanner } from './planner.js'
 
 const derive = promisify(scrypt)
 const readers = roles
@@ -97,7 +98,7 @@ function credentials(env, demo) {
   return indexed
 }
 
-export function createApp({ env = process.env, fetcher, database } = {}) {
+export function createApp({ env = process.env, fetcher, modelFetcher, database } = {}) {
   const demo = (env.APP_MODE ?? 'demo') === 'demo'
   if (!demo && env.APP_MODE !== 'live') throw new Error('APP_MODE must be demo or live.')
   const verify = demo ? mockSetup : { token: env.WEBHOOK_VERIFY_TOKEN, secret: env.META_APP_SECRET }
@@ -110,6 +111,7 @@ export function createApp({ env = process.env, fetcher, database } = {}) {
   const store = openStore(path)
   if (path !== ':memory:') chmodSync(path, 0o600)
   const provider = createProvider(env, fetcher)
+  const planner = createPlanner(demo ? {} : env, modelFetcher)
   function canDispatch(job) {
     const authorized = (id, allowed) => {
       const member = users.get(`${job.workspace}:${id}`)
@@ -299,7 +301,7 @@ export function createApp({ env = process.env, fetcher, database } = {}) {
       const send = (data, status = 200) => respond(res, status, data)
       const settings = () => get('SELECT stopped,retention_days FROM settings WHERE workspace=?', user.workspace)
       if (resource === 'session' && method === 'GET') return send({
-        user: { id: user.id, role: user.role, workspace: user.workspace }, demo, ...settings()
+        user: { id: user.id, role: user.role, workspace: user.workspace }, demo, modelDrafting: planner.configured, ...settings()
       })
       if (resource === 'session' && method === 'DELETE') {
         transaction(() => {
@@ -393,8 +395,8 @@ export function createApp({ env = process.env, fetcher, database } = {}) {
               if (!admins.includes(user.role) && fresh.actor !== user.id) throw err(403, 'Only the requester or an administrator can change this job.')
               if (action === 'cancel' && ['awaiting_approval', 'queued', 'manual_ready', 'rate_limited'].includes(fresh.status)) {
                 engine.updateStatus(fresh, 'cancelled', 'Cancelled before dispatch', user.id, trace)
-              } else if (action === 'complete' && fresh.status === 'manual_ready' && fresh.expires > now() &&
-                  fresh.approval_expires > now() && !settings().stopped && !getAccount(user, fresh.account).paused && stringOk(body.evidence, 500)) {
+              } else if (action === 'complete' && fresh.status === 'manual_ready' && !settings().stopped && stringOk(body.evidence, 500)) {
+                engine.requireDispatch(fresh, getAccount(user, fresh.account), JSON.parse(fresh.payload).action)
                 engine.updateStatus(fresh, 'succeeded', 'Operator evidence: ' + body.evidence.trim(), user.id, trace)
               } else throw err(409, 'This action is unavailable for the current job state.')
               return engine.jobFor(id)
@@ -601,11 +603,9 @@ export function createApp({ env = process.env, fetcher, database } = {}) {
       }
       if (resource === 'assistant' && method === 'POST') {
         requireRole(user, writers)
-        const { command } = await readJson(req)
-        if (!stringOk(command, 4600)) throw err(400, 'Enter a command.')
-        const match = /^send\s+\+?([1-9]\d{6,14})\s*:\s*([\s\S]+)$/i.exec(command.trim())
-        if (!match || !stringOk(match[2], 4096)) throw err(422, 'Use Send +international-number: message. Confirm the exact recipient.')
-        const proposed = { kind: 'text', phone: match[1], text: match[2].trim() }
+        const { command, useModel } = await readJson(req)
+        if (useModel !== undefined && typeof useModel !== 'boolean') throw err(400, 'Choose whether to use drafting assistance.')
+        const proposed = await planner.plan(command, useModel)
         engine.requireEligible(account, proposed)
         return send({ proposed })
       }

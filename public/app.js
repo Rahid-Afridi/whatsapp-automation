@@ -340,6 +340,8 @@ function commandCenter() {
     card('Plan a message', `<form class="form-grid padded" data-form="command">
       ${area('Command', 'command', 'required maxlength="4600" placeholder="Send +15550102030: Your appointment is confirmed."')}
       <p class="notice">Use the format “Send +international-number: message”. You can edit the result before submitting it for review.</p>
+      ${session.modelDrafting ? `<label class="checkbox"><input type="checkbox" name="useModel">
+        Use a model to draft from my instructions</label><p class="muted">Drafting instructions are sent to the configured model provider.</p>` : ''}
       <p class="form-error" role="alert" hidden></p>${submit('Create draft', 'spark')}</form>`)
 }
 
@@ -710,7 +712,7 @@ async function perform(form, fields, data) {
       await request(resource('templates'), 'DELETE', data)
       return 'Template reference retired.'
     case 'command': {
-      const { proposed } = await request(resource('assistant'), 'POST', fields)
+      const { proposed } = await request(resource('assistant'), 'POST', { ...fields, useModel: fields.useModel === 'on' })
       await compose(proposed.phone, proposed.text)
       return
     }

@@ -140,6 +140,8 @@ td .btn { min-height: 32px; padding: 5px 8px; }
 label { font-size: 13px; font-weight: 640; color: #354d59; }
 .form-grid label, .form-grid [data-kind], .field-row { width: 100%; }
 input, select, textarea { min-width: 0; width: 100%; min-height: 41px; padding: 9px 10px; border: 1px solid #cfded9; border-radius: var(--radius); background: #fff; color: var(--ink); }
+.form-grid .checkbox { display: flex; align-items: center; gap: 8px; }
+.checkbox input { width: 18px; min-height: 18px; accent-color: var(--accent); }
 textarea { min-height: 89px; resize: vertical; }
 .padded { padding: 17px 18px; max-width: 680px; }
 .field-row { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }

@@ -325,5 +325,5 @@ export function createEngine(store, provider, canDispatch) {
     })
   }
 
-  return { accountFor, contactFor, jobFor, requireEligible, insertJob, decide, updateStatus, recordReceipt, inbound, tick, releaseRateLimits }
+  return { accountFor, contactFor, jobFor, requireEligible, requireDispatch, insertJob, decide, updateStatus, recordReceipt, inbound, tick, releaseRateLimits }
 }

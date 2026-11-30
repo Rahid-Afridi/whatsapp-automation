@@ -199,8 +199,10 @@ test('live-mode MFA and tenant boundaries, Graph payload, uncertain-send reconci
   const key = 'synthetic-live-webhook-secret'
   const phoneId = '11223344'
   const calls = []
+  let result
   const mock = async (url, options) => {
     calls.push({ url, options })
+    if (result) return result()
     throw new Error('Synthetic connection loss after dispatch')
   }
   const { call, login, engine, store } = await fixture(t, { fetcher: mock, env: {
@@ -236,6 +238,27 @@ test('live-mode MFA and tenant boundaries, Graph payload, uncertain-send reconci
   assert.equal((await owner('/v1/jobs/' + job.id)).data.status, 'succeeded')
   assert.equal(store.get("SELECT COUNT(*) AS n FROM messages WHERE id='wamid.synthetic'").n, 1)
   assert.equal(calls.length, 1)
+
+  const next = (await submit(owner, action, 'meta-rate-limit', row.id)).data
+  await approve(reviewer, next)
+  result = () => new Response(null, { status: 429, headers: { 'Retry-After': '45' } })
+  await engine.tick()
+  const rateLimited = (await owner('/v1/jobs/' + next.id)).data
+  assert.equal(rateLimited.status, 'rate_limited')
+  assert.ok(rateLimited.attempts[0].retry_at - rateLimited.attempts[0].ended >= 44900)
+  engine.releaseRateLimits()
+  await engine.tick()
+  assert.equal(calls.length, 2)
+  const approvedDue = rateLimited.due
+  store.run('UPDATE attempts SET retry_at=? WHERE job=?', Date.now() - 1, next.id)
+  result = () => Response.json({ messages: [{ id: 'wamid.after_backoff' }] })
+  engine.releaseRateLimits()
+  await engine.tick()
+  const retried = (await owner('/v1/jobs/' + next.id)).data
+  assert.equal(retried.status, 'verifying')
+  assert.equal(retried.due, approvedDue)
+  assert.equal(retried.attempts.length, 2)
+  assert.equal(calls.length, 3)
 })
 
 test('blocks a modified approval before creating a dispatch attempt', async t => {
