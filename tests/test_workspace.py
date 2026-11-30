@@ -1,5 +1,6 @@
 import hmac
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 
@@ -84,6 +85,7 @@ def totp(code_key):
     return f"{(int.from_bytes(mac[offset:offset + 4]) & 0x7fffffff) % 1000000:06}"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Live configuration checks POSIX private file permissions")
 def test_live_links_require_consent_review_scope_and_origin(tmp_path):
     import base64
 
@@ -159,3 +161,12 @@ def test_scheduler_rechecks_approval_content_and_refuses_tampered_job(demo):
         db.execute("UPDATE jobs SET payload=json_set(payload,'$.action.text','Different') WHERE id=?", (job["id"],))
     assert operator.post(link + "/open", follow_redirects=False).status_code == 409
     assert operator.post(link + "/complete", data={"evidence": "Fake completion"}).status_code == 409
+
+
+def test_demo_starts_without_descriptor_chmod(tmp_path, monkeypatch):
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    config = Config.load({"DATABASE_PATH": str(tmp_path / "demo.sqlite")})
+    with TestClient(create_app(config)) as client:
+        assert client.get("/healthz").json() == {"status": "ok"}
+        assert sign_in(client).status_code == 303
+        assert draft(client, timezone="Asia/Karachi").status_code == 201

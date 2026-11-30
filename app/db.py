@@ -125,7 +125,9 @@ class Store:
             try:
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
                     raise ValueError("The database must use regular files.")
-                os.fchmod(fd, 0o600)
+                # Windows database files inherit the permissions of their parent directory.
+                if hasattr(os, "fchmod"):
+                    os.fchmod(fd, 0o600)
             finally:
                 os.close(fd)
         with self.connect() as conn:

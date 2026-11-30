@@ -2,6 +2,8 @@
 
 ## Configure the workspace
 
+Run live mode on a POSIX host or in a Linux environment such as WSL or a container. Live mode checks POSIX permissions on the user configuration file. The local simulator also runs directly on Windows.
+
 1. Set `APP_MODE=live`, a separate `DATABASE_PATH`, and `APP_ORIGIN` to the exact HTTPS origin seen by your browser, without a trailing slash. Run the Python service on a private listener behind your HTTPS reverse proxy. Preserve the Origin header and restrict public access to the workspace.
 2. Create a JSON array of users in a service-private file with mode `0600` or `0400`. Set `USERS_FILE` to that path. Each entry needs `id`, `workspace`, `role`, `hash` and `totp`. Roles are `owner`, `admin`, `operator`, `reviewer` and `auditor`. Optionally include `accounts` with the account IDs the user can access. Omit this field for workspace-wide access.
 3. Use `uv run --locked python -m app.admin hash-password` to generate the existing scrypt password hash format. Configure a unique Base32 TOTP secret of at least 32 characters per user. Enroll each authenticator privately and use two separate users for approval.
